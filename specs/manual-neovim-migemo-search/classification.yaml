@@ -1,0 +1,194 @@
+# 正本: requirements.md。true のセルだけを形式仕様へ生成する。
+# false の理由は各セルに記載する。Quint の範囲は親が検査用抽象化として承認済み。
+REQ-001:
+  text: プラグインは Neovim 0.12 以降で Go と goda.vim を用いて動作する。
+  gherkin: true # 実際の実行系による受入条件。
+  quint: false # バージョンと実装基盤は状態遷移ではない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-002:
+  text: Eligible な / 検索の Migemo 確定は前方に Migemo 検索する。
+  gherkin: true # カーソルの移動方向を観察する。
+  quint: false # バッファ内の照合と位置は実物の受入条件で確認する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-003:
+  text: Eligible な ? 検索の Migemo 確定は後方に Migemo 検索する。
+  gherkin: true # カーソルの移動方向を観察する。
+  quint: false # バッファ内の照合と位置は実物の受入条件で確認する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-004:
+  text: Eligible な検索は現在のマジックモードおよび許容した先頭のマジック指定に依存せず Migemo 検索する。
+  gherkin: true # マジックモードを変えて検索結果を観察する。
+  quint: false # 生成式の照合意味論は有限状態モデルに含めない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-005:
+  text: Migemo 変換は Enter 確定時だけ行う。
+  gherkin: true # 入力中と Enter 確定後の検索欄を観察する。
+  quint: true # Input では Original、Migemo の確定後だけ変換要求へ遷移する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意長の操作列についての証明は要求されていない。
+REQ-006:
+  text: 検索欄への入力中の incsearch は標準検索の動作に従う。
+  gherkin: true # 変換操作なしの Neovim と入力中の結果を比較する。
+  quint: false # incsearch のカーソル位置は実物の受入条件で確認する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-007:
+  text: 変換対象の検索語は入力の判定に定義した移植元のローマ字判定を満たすものに限定する。
+  gherkin: true # 一致する本文と一致しない本文の双方を観察する。
+  quint: false # 判定結果を Eligible または Excluded として入力し文字列処理自体は含めない。
+  alloy: false # 入力文字列の判定でありエンティティ間の構造制約ではない。
+  lean: false # 正規表現判定の一般証明は要求されていない。
+REQ-008:
+  text: Eligible な入力の先頭指定は入力の判定に定義した個数と順序の文法に従う。
+  gherkin: true # 指定の順序、個数、位置を例示する。
+  quint: false # パース結果を抽象入力とし文字列文法自体は含めない。
+  alloy: false # 文法の個数制約でありエンティティ間の構造制約ではない。
+  lean: false # 文法の一般証明は要求されていない。
+REQ-009:
+  text: 先頭の明示的な \c または \C は Converted に保持する。
+  gherkin: true # 検索式と大小文字の照合結果を観察する。
+  quint: false # Converted の内部文字列は抽象化する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-010:
+  text: 明示的な大小文字指定がない場合の大小文字の扱いは変換前の検索語に基づく ignorecase と smartcase に従う。
+  gherkin: true # 変換前の大小文字とオプションの組み合わせを観察する。
+  quint: false # 大小文字の正規表現意味論は実物の受入条件で確認する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-011:
+  text: Excluded な入力は Original のまま標準検索へ渡す。
+  gherkin: true # 対象外入力の標準検索結果と履歴を比較する。
+  quint: true # Excluded が Converted に至る遷移を禁じる。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意長の操作列についての証明は要求されていない。
+REQ-012:
+  text: Excluded な入力で変換対象外であることを通知しない。
+  gherkin: true # プラグインからの対象外通知がないことを観察する。
+  quint: true # Excluded の確定では notified を立てない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意長の操作列についての証明は要求されていない。
+REQ-013:
+  text: コマンドラインの CR が未割り当ての場合は Migemo 確定を自動で有効化する。
+  gherkin: true # 有効化後の CR による変換を観察する。
+  quint: false # マッピングの登録は状態モデルの外で受入検証する。
+  alloy: false # マッピングの有無はここでは構造モデルを必要としない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-014:
+  text: コマンドラインの CR に既存マッピングがある場合は上書きしない。
+  gherkin: true # 既存マッピングの内容と実行結果を比較する。
+  quint: false # マッピングの登録は状態モデルの外で受入検証する。
+  alloy: false # マッピングの有無はここでは構造モデルを必要としない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-015:
+  text: 既存マッピングから利用者が選択して組み込める Plug の Migemo 変換操作を提供する。
+  gherkin: true # 自動上書きせず利用者が組み込む変換操作を観察する。
+  quint: false # 選択後の操作だけを Migemo として抽象化する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-016:
+  text: 未割り当ての C-j による通常確定を利用者へ案内する。
+  gherkin: true # 利用者向けの操作案内を確認する。
+  quint: false # 操作案内は状態遷移ではない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-017:
+  text: コマンドラインの C-j が未割り当ての場合はそれによる確定を Plain として扱う。
+  gherkin: true # 通常確定でローマ字のまま検索する。
+  quint: true # Plain の確定から変換要求へ遷移しない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意長の操作列についての証明は要求されていない。
+REQ-018:
+  text: 変換成功時は Converted を標準の検索履歴に残す。
+  gherkin: true # Neovim の検索履歴を観察する。
+  quint: false # 履歴は実物の標準検索との接続で確認する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-019:
+  text: 変換成功時は Converted を検索レジスタに残す。
+  gherkin: true # 検索レジスタを観察する。
+  quint: false # レジスタは実物の標準検索との接続で確認する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-020:
+  text: 確定後の n と N の動作は標準検索に任せる。
+  gherkin: true # 同じ検索式と状態の標準 Neovim と結果を比較する。
+  quint: false # 検索位置と繰り返しは実物の受入条件で確認する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-021:
+  text: 空の検索の動作は標準検索に任せる。
+  gherkin: true # 既存の検索状態を持つ標準 Neovim と結果を比較する。
+  quint: false # 空入力は Excluded に含め標準側の再検索は抽象化する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-022:
+  text: 星とシャープの動作は標準検索に任せる。
+  gherkin: true # 標準 Neovim と検索結果を比較する。
+  quint: false # コマンドライン外の操作は状態モデルに含めない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-023:
+  text: 検出障害は利用者へ通知する。
+  gherkin: true # 検出障害の通知を観察する。
+  quint: true # 検出障害の遷移で notified を立てる。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意長の操作列についての証明は要求されていない。
+REQ-024:
+  text: 検出障害が生じた場合は Original のまま標準検索を確定する。
+  gherkin: true # 障害時に元の検索語のまま標準検索する。
+  quint: true # 検出障害の遷移先を Confirmed と Original に制限する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 無応答からの回復や任意範囲の一般証明は要求されていない。
+REQ-025:
+  text: Migemo 変換には gomigemo と yet-another-migemo-dict の辞書を使う。
+  gherkin: true # 依存関係と辞書の出所を含む外部実行系の受入条件。
+  quint: false # ライブラリと辞書の選定は状態遷移ではない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-026:
+  text: バイナリはセットアップ時にビルドする。
+  gherkin: true # セットアップの結果を外部から確認する。
+  quint: false # 事前セットアップ済みを前提としビルド手順は含めない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-027:
+  text: 辞書はセットアップ時にコンパクト形式へ変換する。
+  gherkin: true # ローカルのコンパクト辞書が得られることを確認する。
+  quint: false # 事前セットアップ済みを前提とし辞書変換手順は含めない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-028:
+  text: Go プロセスは起動時にローカルパスのコンパクト辞書を読み込む。
+  gherkin: true # ローカル辞書を用いた未起動および起動済みの検索を確認する。
+  quint: false # 読み込みの成否は応答の成功または検出障害に抽象化する。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意範囲の一般証明は要求されていない。
+REQ-029:
+  text: 検索確定の経路ではビルドしない。
+  gherkin: true # ビルドを禁止した環境でも検索が成立することを確認する。
+  quint: true # 確定経路の setupWork に Build が現れない安全条件。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意長の操作列についての証明は要求されていない。
+REQ-030:
+  text: 検索確定の経路ではダウンロードしない。
+  gherkin: true # ダウンロードを禁止した環境でも検索が成立することを確認する。
+  quint: true # 確定経路の setupWork に Download が現れない安全条件。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 任意長の操作列についての証明は要求されていない。
+REQ-031:
+  text: Migemo 変換の呼び出しには同期 RPC を用いる。
+  gherkin: false # 内部呼び出しの同期性を独立した利用者応答として重複させない。
+  quint: true # Waiting を経由し応答後に確定する。完了の時間上限は置かない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 無応答からの回復や一般証明は要求されていない。
+REQ-032:
+  text: 実装の受入検証には固定辞書と実際の Neovim・goda.vim・gomigemo を用いる。
+  gherkin: true # 代替実装ではない実行系での検証条件を明示する。
+  quint: false # モデル検査は実際の実行系を代替しない。
+  alloy: false # エンティティ間の構造制約ではない。
+  lean: false # 実行検証を証明に置き換える要求ではない。
