@@ -4,19 +4,61 @@ Neovim 0.12 以降の `/`・`?` で、Enter 確定時にローマ字の検索語
 
 ## セットアップ
 
-Neovim の `runtimepath` に本プラグインと [goda.vim](https://github.com/Shougo/goda.vim) を追加してください。Go 1.26 以降が必要です。goda.vim のテスト済みリビジョンは `4716a935a3530bc297c60ebc62408a1d922d2579` です。
+Go 1.26 以降が必要です。[goda.vim](https://github.com/Shougo/goda.vim) のテスト済みリビジョンは `4716a935a3530bc297c60ebc62408a1d922d2579` です。
 
-[yet-another-migemo-dict](https://github.com/oguna/yet-another-migemo-dict) の手順で UTF-8 の `migemo-dict` を用意してください。本プラグインのリポジトリルートから次を実行します。`/path/to/migemo-dict` は用意した辞書の場所に置き換えてください。
+### lazy.nvim
+
+```lua
+return {
+	url = "ssh://git@github.com/nejimakidoriiii/goda-migemo.vim.git",
+	lazy = false,
+	dependencies = {
+		{ "Shougo/goda.vim", commit = "4716a935a3530bc297c60ebc62408a1d922d2579" },
+	},
+	build = function(plugin)
+		local dir = vim.fn.stdpath("data") .. "/goda-migemo"
+		vim.fn.mkdir(dir, "p")
+		local result = vim.system(
+			{ "go", "build", "-o", dir .. "/goda-migemo", "./cmd/goda-migemo" },
+			{ cwd = plugin.dir, text = true }
+		):wait()
+		if result.code ~= 0 then
+			error(result.stderr)
+		end
+	end,
+	init = function()
+		vim.env.GODA_MIGEMO_DICT = vim.env.GODA_MIGEMO_DICT
+			or (vim.fn.stdpath("data") .. "/goda-migemo/migemo.compact")
+	end,
+}
+```
+
+`lazy = false` は、最初の検索から Enter マッピングを使えるようにするための指定です。Go プロセスは Neovim の起動時には起動しません。Neovim を起動し、`:Lazy` でインストールとビルドの完了を確認してから、[辞書の用意](#辞書の用意)に進んでください。
+
+### 手動
+
+Neovim の `runtimepath` に本プラグインと goda.vim を追加してください。本プラグインのリポジトリルートで次を実行します。
 
 ```sh
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/goda-migemo"
 mkdir -p "$data_dir"
 go build -o "$data_dir/goda-migemo" ./cmd/goda-migemo
-"$data_dir/goda-migemo" compact /path/to/migemo-dict "$data_dir/migemo.compact"
-export GODA_MIGEMO_DICT="$data_dir/migemo.compact"
 ```
 
-辞書パスは Neovim を起動する環境に設定します。別の場所にビルドした場合は、最初の変換前に `vim.g.goda_migemo_bin` にバイナリの絶対パスを指定してください。Go プロセスは最初の変換で遅延起動し、起動時にローカル辞書を読みます。変換には [gomigemo](https://github.com/oguna/gomigemo) を使用し、検索時にビルドやダウンロードは行いません。
+別の場所にビルドした場合は、最初の変換前に `vim.g.goda_migemo_bin` にバイナリの絶対パスを指定してください。
+
+### 辞書の用意
+
+[yet-another-migemo-dict](https://github.com/oguna/yet-another-migemo-dict) の手順で UTF-8 の `migemo-dict` を用意してください。ターミナルで次を実行し、辞書をコンパクト形式に変換します。`/path/to/migemo-dict` は用意した辞書の場所に置き換えてください。Neovim の起動に `XDG_DATA_HOME` や `NVIM_APPNAME` を指定している場合は、ここでも同じ値を使ってください。
+
+```sh
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/goda-migemo"
+"$data_dir/goda-migemo" compact /path/to/migemo-dict "$data_dir/migemo.compact"
+```
+
+lazy.nvim の設定例では、この場所の辞書を使います。手動でインストールした場合や辞書を別の場所に置いた場合は、Neovim を起動する環境で `GODA_MIGEMO_DICT` にコンパクト辞書の絶対パスを設定してください。上のコマンドが生成した辞書を指定するには、同じターミナルで `export GODA_MIGEMO_DICT="$data_dir/migemo.compact"` を実行します。
+
+辞書を用意したら Neovim を起動し、`/toukyou` を Enter で確定して検索を試してください。Go プロセスは最初の変換で起動し、ローカル辞書を読みます。変換には [gomigemo](https://github.com/oguna/gomigemo) を使用し、検索時にビルドやダウンロードは行いません。
 
 ## 操作
 
