@@ -1,0 +1,64 @@
+REQ-001:
+  text: Migemo 検索を <CR> で確定した直後の Display は、両方向とも Direction と Original を表示する。
+  gherkin: true
+  quint: true
+  # Gherkin は両方向の表示、Quint は Input から Confirmed への表示と保存状態の分離を扱う。
+  alloy: false # エンティティ間の構造や多重度を制限する要求ではない。
+  lean: false # 任意長の操作列や任意入力について一般的な証明を必要とする承認はない。
+REQ-002:
+  text: / の確定は、ローマ字の一致箇所がなくても前方の日本語候補へ Migemo 検索で移動する。
+  gherkin: true
+  quint: false # 具体的な正規表現とカーソル移動を観察する。検索エンジンの状態機械を再実装しない。
+  alloy: false # 構造や多重度の制約ではない。
+  lean: false # 検索結果の受入条件であり、一般的な証明の必要性は承認されていない。
+REQ-003:
+  text: "? の確定は、ローマ字の一致箇所がなくても後方の日本語候補へ Migemo 検索で移動する。"
+  gherkin: true
+  quint: false # 具体的な正規表現とカーソル移動を観察する。検索エンジンの状態機械を再実装しない。
+  alloy: false # 構造や多重度の制約ではない。
+  lean: false # 検索結果の受入条件であり、一般的な証明の必要性は承認されていない。
+REQ-004:
+  text: Migemo 確定後の検索履歴は、Converted を保存する現行動作を維持する。
+  gherkin: true
+  quint: true
+  # Gherkin は検索履歴の観察、Quint は Display と履歴が別の値を保持する確定遷移を扱う。
+  alloy: false # 履歴の所有関係や多重度を定める要求ではない。
+  lean: false # 表示と保存の分離を検査する要求であり、一般的な証明の指定はない。
+REQ-005:
+  text: Migemo 確定後の検索レジスタは、Converted を保存する現行動作を維持する。
+  gherkin: true
+  quint: true
+  # Gherkin は @/ の観察、Quint は Display と検索レジスタが別の値を保持する確定遷移を扱う。
+  alloy: false # レジスタとエンティティの構造制約ではない。
+  lean: false # 表示と保存の分離を検査する要求であり、一般的な証明の指定はない。
+REQ-006:
+  text: Migemo 確定後の n による繰り返し検索は、基準動作を維持する。
+  gherkin: true
+  quint: false # 同じ保存状態の標準検索との観察結果を比較する。標準検索の内部遷移はモデル化しない。
+  alloy: false # 構造や多重度の制約ではない。
+  lean: false # 基準動作との回帰比較であり、一般的な証明の指定はない。
+REQ-007:
+  text: Migemo 確定後の N による繰り返し検索は、基準動作を維持する。
+  gherkin: true
+  quint: false # 同じ保存状態の標準検索との観察結果を比較する。標準検索の内部遷移はモデル化しない。
+  alloy: false # 構造や多重度の制約ではない。
+  lean: false # 基準動作との回帰比較であり、一般的な証明の指定はない。
+REQ-008:
+  text: Migemo 確定後の空入力の / と ? による再検索は、基準動作を維持する。
+  gherkin: true
+  quint: false # 空入力の標準検索との観察結果を比較する。標準検索の内部遷移はモデル化しない。
+  alloy: false # 構造や多重度の制約ではない。
+  lean: false # 基準動作との回帰比較であり、一般的な証明の指定はない。
+REQ-009:
+  text: Input の Display は、基準動作を維持する。
+  gherkin: true
+  quint: true
+  # Gherkin は編集中の表示、Quint は Input の編集遷移でも Original を表示する条件を扱う。
+  alloy: false # 入力欄の構造や多重度を定める要求ではない。
+  lean: false # 入力中の表示の回帰条件であり、一般的な証明の指定はない。
+REQ-010:
+  text: Input のプレビューは、基準動作を維持する。
+  gherkin: true
+  quint: false # incsearch の有効・無効で標準検索との結果を比較する。プレビュー計算を再実装しない。
+  alloy: false # 構造や多重度の制約ではない。
+  lean: false # プレビューの回帰条件であり、一般的な証明の指定はない。
