@@ -7,10 +7,14 @@ local function eq(expected, actual, label)
     ("%s: expected %s, got %s"):format(label, vim.inspect(expected), vim.inspect(actual)))
 end
 
-local function with_editor(run)
+local function with_editor(run, diagnostics)
   local home = vim.fn.tempname()
   vim.fn.mkdir(home)
-  local channel = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE" }, {
+  local argv = { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE" }
+  if diagnostics == "startup" then
+    table.insert(argv, "-V2")
+  end
+  local channel = vim.fn.jobstart(argv, {
     rpc = true,
     env = {
       HOME = home,
@@ -80,13 +84,25 @@ local function keys(exec, input)
   ]], input)
 end
 
-local function enable(exec, scenario)
+local function enable(exec, scenario, diagnostics)
   exec([[
-    local root, profile, scenario = ...
+    local root, profile, scenario, diagnostics = ...
     vim.opt.runtimepath:prepend(root)
     assert(loadfile(profile))(scenario)
+    local verbose = vim.o.verbose
+    if diagnostics then
+      assert(vim.o.verbosefile == "")
+      assert(verbose == (diagnostics == "startup" and 2 or 0))
+      if diagnostics == "load" then
+        vim.o.verbose = 16
+      end
+    end
     vim.cmd.runtime("plugin/goda_migemo.lua")
-  ]], root, assert(profile, "run bash tests/run.sh /absolute/path/to/goda.vim"), scenario or "ready")
+    if diagnostics then
+      assert(vim.o.verbose == (diagnostics == "load" and 16 or verbose) and vim.o.verbosefile == "")
+      vim.o.verbose = verbose
+    end
+  ]], root, assert(profile, "run bash tests/run.sh /absolute/path/to/goda.vim"), scenario or "ready", diagnostics)
 end
 
 local function result(exec, input, lines, row)
@@ -104,6 +120,283 @@ local function typed_confirm(exec, channel, input)
     return exec([[return vim.fn.getcmdtype() == ""]])
   end), "command line did not close")
   return exec([[return { vim.api.nvim_win_get_cursor(0), vim.v.errmsg, vim.g.abbrev_ran or 0 }]])
+end
+
+local function command_line_display(exec)
+  return exec([[
+    local cells = {}
+    for column = 1, vim.o.columns do
+      cells[column] = vim.fn.screenstring(vim.o.lines, column)
+    end
+    return (table.concat(cells):gsub(" +$", ""):gsub(" +%[%d+/%d+%]$", ""))
+  ]])
+end
+
+local function observe_search_leave(exec)
+  exec([[
+    _G.test_search_leaves = 0
+    vim.api.nvim_create_autocmd("CmdlineLeave", {
+      pattern = { "/", "?" },
+      callback = function()
+        vim.schedule(function()
+          vim.schedule(function()
+            test_search_leaves = test_search_leaves + 1
+          end)
+        end)
+      end,
+    })
+  ]])
+  return function(action)
+    local previous = exec([[return test_search_leaves]])
+    local observed = action()
+    assert(vim.wait(3000, function()
+      return exec([[return test_search_leaves > ... and vim.fn.getcmdtype() == ""]], previous)
+    end), "search did not finish its scheduled callbacks")
+    return command_line_display(exec), observed
+  end
+end
+
+local function confirm_display(exec, channel, input)
+  local direction, original, edited, row = unpack(input)
+  vim.rpcrequest(channel, "nvim_input", direction .. edited .. "<Home><Del>")
+  assert(vim.wait(3000, function()
+    return exec([[return vim.fn.getcmdtype() .. vim.fn.getcmdline()]]) == direction .. original
+  end), "edited search did not open")
+  eq(direction .. original, command_line_display(exec), "display before Enter")
+  vim.rpcrequest(channel, "nvim_input", "<CR>")
+  assert(vim.wait(3000, function()
+    return exec([[return vim.fn.getcmdtype() == "" and vim.fn.line(".") == ...]], row)
+  end), "Migemo search did not reach the expected match")
+  local display
+  vim.wait(500, function()
+    display = command_line_display(exec)
+    return display == direction .. original
+  end)
+  local confirmed, history, pattern = unpack(exec([[
+    return { test_confirmed, vim.fn.histget("search", -1), vim.fn.getreg("/") }
+  ]]))
+  assert(confirmed and confirmed ~= original and confirmed ~= "", "expected a converted expression")
+  eq(confirmed, history, "search history after confirmation")
+  eq(confirmed, pattern, "search register after confirmation")
+  return display
+end
+
+local function check_confirmed_display(use_plug)
+  local expected, actual = {}, {}
+  for _, first in ipairs({ "/", "?" }) do
+    with_editor(function(exec, channel)
+      if use_plug then
+        exec([[vim.keymap.set("c", "<CR>", ... .. "<CR>")]], assert(vim.env.MIGEMO_TEST_PLUG))
+      end
+      enable(exec)
+      buffer(exec, { "東京", "記?号", "開始", "記?号", "東京" }, 3)
+      local second = first == "/" and "?" or "/"
+      local first_display = confirm_display(exec, channel, { first, "kana", "Xkana", first == "/" and 4 or 2 })
+      local second_display = confirm_display(exec, channel,
+        { second, [[\ctoukyou]], [[X\ctoukyou]], second == "/" and 5 or 1 })
+      vim.list_extend(expected, { first .. "kana", second .. [[\ctoukyou]] })
+      vim.list_extend(actual, { first_display, second_display })
+    end)
+  end
+  eq(expected, actual, "confirmed command-line displays without Converted")
+end
+
+function tests.default_enter_displays_current_original()
+  check_confirmed_display(false)
+end
+
+function tests.public_plug_displays_current_original()
+  check_confirmed_display(true)
+end
+
+local function search_with_leave_handler(exec, channel, direction, cancel, nested, expression, numeric_abort, after_display_check)
+  exec([[
+    local cancel, nested, numeric_abort, after_display_check = ...
+    vim.g.test_cancel_search = cancel
+    if nested then
+      vim.api.nvim_create_autocmd("DirChanged", {
+        callback = function()
+          vim.g.test_dir_changed = vim.v.event.cwd
+        end,
+      })
+    end
+    local options = {
+      pattern = { "/", "?" },
+      nested = nested,
+      command = "let g:test_abort_before = v:event.abort | "
+        .. (nested and "execute 'lcd ' .. fnameescape($HOME) | let g:test_abort_restored = v:event.abort | " or "")
+        .. (numeric_abort and "let v:event.abort = v:event.abort || g:test_cancel_search | "
+          or "if g:test_cancel_search | let v:event.abort = v:true | endif | ")
+        .. "let g:test_abort_after = v:event.abort",
+    }
+    if after_display_check then
+      vim.api.nvim_create_autocmd("CmdlineLeavePre", {
+        pattern = options.pattern,
+        once = true,
+        callback = function()
+          vim.api.nvim_create_autocmd("CmdlineLeave", options)
+        end,
+      })
+    else
+      vim.api.nvim_create_autocmd("CmdlineLeave", options)
+    end
+  ]], cancel, nested, numeric_abort, after_display_check)
+  local after_leave = observe_search_leave(exec)
+  buffer(exec, { "東京", "開始", "東京" }, 2)
+  vim.rpcrequest(channel, "nvim_input", direction .. "toukyou")
+  assert(vim.wait(3000, function()
+    return exec([[return vim.fn.getcmdtype() .. vim.fn.getcmdline()]]) == direction .. "toukyou"
+  end), "search did not open")
+  if expression then
+    eq(0, exec([[return vim.fn.setcmdline(...)]], expression), "set native search expression")
+  end
+  local display = after_leave(function()
+    vim.rpcrequest(channel, "nvim_input", "<CR>")
+  end)
+  local abort = exec([[return { vim.g.test_abort_before, vim.g.test_abort_after }]])
+  if after_display_check then
+    eq({ false, cancel }, vim.tbl_map(function(value)
+      return value == true or value == 1
+    end, abort), "abort before and after the later handler")
+  else
+    eq({ false, numeric_abort and (cancel and 1 or 0) or cancel }, abort, "abort before and after the later handler")
+  end
+  if nested then
+    eq({ true, false }, exec([[return {
+      vim.g.test_dir_changed == vim.env.HOME, vim.g.test_abort_restored,
+    }]]), "DirChanged ran and the outer abort value was restored")
+  end
+  eq(cancel and 2 or (direction == "/" and 3 or 1), exec([[return vim.fn.line(".")]]),
+    "native cancellation or search movement")
+  return display
+end
+
+local function check_later_cancellation(nested, diagnostics, numeric_abort, after_display_check)
+  local expected, actual = {}, {}
+  local confirmed_expected, confirmed_actual = {}, {}
+  for _, use_plug in ipairs({ false, true }) do
+    for _, direction in ipairs({ "/", "?" }) do
+      local cancelled_expression
+      for _, cancel in ipairs({ false, true }) do
+        with_editor(function(exec, channel)
+          if use_plug then
+            exec([[vim.keymap.set("c", "<CR>", ... .. "<CR>")]], assert(vim.env.MIGEMO_TEST_PLUG))
+          end
+          enable(exec, "ready", diagnostics)
+          local display = search_with_leave_handler(exec, channel, direction, cancel, nested, nil, numeric_abort,
+            after_display_check)
+          local events = exec([[return test_requests]])
+          eq({ "request", "response", "confirm" }, vim.tbl_map(function(event) return event[1] end, events),
+            "conversion before the later handler")
+          local expression = events[3][2]
+          assert(expression ~= "" and expression ~= "toukyou" and vim.endswith(expression, events[2][3]),
+            "search line was not replaced by the RPC expression")
+          if cancel then
+            cancelled_expression = expression
+            table.insert(actual, display)
+          else
+            table.insert(confirmed_expected, direction .. "toukyou")
+            table.insert(confirmed_actual, display)
+          end
+        end, diagnostics)
+      end
+      with_editor(function(exec, channel)
+        local native = search_with_leave_handler(exec, channel, direction, true, nested, cancelled_expression,
+          numeric_abort, after_display_check)
+        table.insert(expected, after_display_check and actual[#actual] == direction .. "toukyou"
+          and direction .. "toukyou" or native)
+      end, diagnostics)
+    end
+  end
+  eq(expected, actual, "cancelled search display")
+  eq(confirmed_expected, confirmed_actual, "display after non-cancelled search")
+end
+
+function tests.cancellation_after_display_check_allows_original_display()
+  check_later_cancellation(false, nil, nil, true)
+end
+
+function tests.later_cmdline_leave_cancellation_does_not_display_original()
+  check_later_cancellation(false)
+end
+
+function tests.nested_cmdline_leave_cancellation_does_not_display_original()
+  check_later_cancellation(true)
+end
+
+function tests.numeric_cmdline_leave_abort_preserves_search_display()
+  check_later_cancellation(false, nil, true)
+end
+
+function tests.startup_diagnostics_preserve_search_display()
+  check_later_cancellation(false, "startup")
+end
+
+function tests.load_diagnostics_preserve_search_display()
+  check_later_cancellation(false, "load")
+end
+
+function tests.cancelled_conversion_does_not_replace_next_plain_display()
+  local lines = { "開始", "東京", "abc" }
+  local standard, standard_cancelled
+  with_editor(function(exec, channel)
+    buffer(exec, lines, 1)
+    local after_leave = observe_search_leave(exec)
+    vim.rpcrequest(channel, "nvim_input", "/toukyou")
+    assert(vim.wait(3000, function()
+      return exec([[return vim.fn.getcmdtype() == "/" and vim.fn.getcmdline() == "toukyou"]])
+    end), "native search did not open")
+    standard_cancelled = after_leave(function()
+      vim.rpcrequest(channel, "nvim_input", "<Esc>")
+    end)
+    eq({ { 3, 0 }, "", 0 }, typed_confirm(exec, channel, "/abc"), "native search")
+    standard = command_line_display(exec)
+  end)
+  with_editor(function(exec, channel)
+    enable(exec)
+    local after_leave = observe_search_leave(exec)
+    exec([[vim.keymap.set("c", "<F5>", ...)]], assert(vim.env.MIGEMO_TEST_PLUG))
+    buffer(exec, lines, 1)
+    vim.rpcrequest(channel, "nvim_input", "/toukyou<F5>")
+    assert(vim.wait(3000, function()
+      return exec([[
+        local expression = vim.fn.getcmdline()
+        return vim.fn.getcmdtype() == "/" and #test_requests == 2
+          and test_requests[2][1] == "response" and expression ~= "" and expression ~= "toukyou"
+      ]])
+    end), "public mapping did not convert the search before cancellation")
+    local cancelled = after_leave(function()
+      vim.rpcrequest(channel, "nvim_input", "<Esc>")
+    end)
+    eq(standard_cancelled, cancelled, "display immediately after cancellation")
+    eq({ { 3, 0 }, "", 0 }, typed_confirm(exec, channel, "/abc"), "plain search after cancellation")
+    eq(standard, command_line_display(exec), "cancelled Original must not replace the plain display")
+  end)
+end
+
+function tests.failed_conversion_does_not_replace_next_plain_display()
+  local lines = { "開始", "東京", "kana" }
+  local standard
+  with_editor(function(exec, channel)
+    buffer(exec, lines, 2)
+    eq({ { 3, 0 }, "", 0 }, typed_confirm(exec, channel, "/kana"), "native search")
+    standard = command_line_display(exec)
+  end)
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, lines, 1)
+    eq("/toukyou", confirm_display(exec, channel, { "/", "toukyou", "Xtoukyou", 2 }), "previous display")
+    exec([[
+      vim.fn["goda#request"] = function()
+        return ""
+      end
+    ]])
+    eq({ { 3, 0 }, "", 0 }, typed_confirm(exec, channel, "/kana"), "plain search after failed conversion")
+    assert(vim.wait(3000, function()
+      return exec([[return #test_notices == 1]])
+    end), "no failure notification")
+    eq(standard, command_line_display(exec), "previous Original must not replace the plain display")
+  end)
 end
 
 function tests.enter_preserves_standard_abbreviations()
@@ -332,11 +625,12 @@ end
 
 function tests.hyphen_is_literal_with_or_without_cpo_l()
   for _, manual in ipairs({ false, true }) do
-    with_editor(function(exec)
+    with_editor(function(exec, channel)
       if manual then
         exec([[vim.keymap.set("c", "<CR>", "<CR>")]])
       end
       enable(exec)
+      local after_leave = observe_search_leave(exec)
       if manual then
         exec([[vim.keymap.set("c", "<CR>", ... .. "<CR>")]], assert(vim.env.MIGEMO_TEST_PLUG))
       end
@@ -346,13 +640,42 @@ function tests.hyphen_is_literal_with_or_without_cpo_l()
         for _, direction in ipairs({ "/", "?" }) do
           local input = direction .. "-<CR>"
           local row = direction == "/" and 5 or 1
-          eq({ row, 0 }, result(exec, input, { "-", "u", "開始", "0", "-" }, 3).cursor, "ASCII hyphen")
+          local lines = { "0", "u", "開始", "0", "u" }
+          local matching = vim.deepcopy(lines)
+          matching[row] = "-"
+          local display, found = after_leave(function()
+            return result(exec, input, matching, 3)
+          end)
+          eq({ row, 0 }, found.cursor, "ASCII hyphen")
+          eq(direction .. "-", display, "display with a matching hyphen")
           eq({ row, 0 }, result(exec, input, { "－", "u", "開始", "0", "－" }, 3).cursor, "fullwidth hyphen")
-          local absent = result(exec, input, { "0", "u", "開始", "0", "u" }, 3)
+          buffer(exec, lines, 3)
+          exec([[_G.test_confirmed = nil; vim.v.errmsg = ""]])
+          vim.rpcrequest(channel, "nvim_input", direction .. "-")
+          assert(vim.wait(3000, function()
+            return exec([[return vim.fn.getcmdtype() .. vim.fn.getcmdline()]]) == direction .. "-"
+          end), "hyphen search did not open")
+          local absent_display = after_leave(function()
+            vim.rpcrequest(channel, "nvim_input", "<CR>")
+          end)
+          local absent = exec([[return {
+            confirmed = test_confirmed,
+            pattern = vim.fn.getreg("/"),
+            cursor = vim.api.nvim_win_get_cursor(0),
+            error = vim.v.errmsg,
+          }]])
+          assert(type(absent.confirmed) == "string" and absent.confirmed ~= "" and absent.confirmed ~= "-",
+            "current search did not confirm a converted expression")
+          eq(absent.confirmed, absent.pattern, "current converted search register")
           eq({ 3, 0 }, absent.cursor, "non-candidates must not match")
           eq({ -1, -1 }, exec([[local pattern = vim.regex(...)
             return { pattern:match_str("0") or -1, pattern:match_str("u") or -1 }]], absent.pattern),
             "expression must not match non-candidates")
+          eq({ -1, -1, -1, -1, -1 }, exec([[local pattern = vim.regex(...)
+            return vim.tbl_map(function(line) return pattern:match_str(line) or -1 end,
+              vim.api.nvim_buf_get_lines(0, 0, -1, false))]], absent.confirmed),
+            "converted expression must not match any buffer line")
+          eq(direction .. "-", absent_display, "display without a matching hyphen: " .. absent.error)
           eq(cpo, exec([[return vim.o.cpoptions]]), "cpoptions unchanged")
         end
       end
@@ -401,7 +724,7 @@ end
 function tests.valid_prefix_search_without_notice()
   with_editor(function(exec)
     enable(exec)
-    local found = result(exec, [[/\ctoukyou<CR>]], { "開始", "東京" })
+    local found = result(exec, [[/\ctoukyou<CR>]], { "開始", "東京", "toukyou" })
     eq({ 2, 0 }, found.cursor, "explicit prefix selects Migemo")
     eq({}, found.notices, "notifications from successful search")
   end)
@@ -417,6 +740,7 @@ function tests.excluded_search_without_binary()
     eq({}, found.notices, "notifications from excluded search")
     eq({ { "confirm", [[toukyou\c]] } }, exec([[return test_requests]]), "excluded search must not request")
   end)
+  compare([[/toukyou\c<CR>]], { "開始", "東京", "toukyou" }, 1, { 3, 0 })
 end
 
 local function check_case(exec, input, ic, sc, insensitive, explicit)
@@ -483,9 +807,9 @@ function tests.control_j_stays_plain()
   end)
 end
 
-local function preview(exec, channel, incsearch)
+local function preview(exec, channel, incsearch, direction)
   exec([[vim.o.incsearch = ...]], incsearch)
-  buffer(exec, { "開始", "東京", "toukyou", "応答専用" }, 1)
+  buffer(exec, { "応答専用", "toukyou", "東京", "開始", "東京", "toukyou", "応答専用" }, 4)
   local function input(keys)
     vim.rpcrequest(channel, "nvim_input", keys)
   end
@@ -499,10 +823,10 @@ local function preview(exec, channel, incsearch)
     end), "unexpected input/preview state: " .. vim.inspect(observed))
     return observed
   end
-  input("/touXkyou")
-  local initial = snapshot("touXkyou", 1)
+  input(direction .. "touXkyou")
+  local initial = snapshot("touXkyou", 4)
   input("<Home><Right><Right><Right><Del>")
-  local edited = snapshot("toukyou", incsearch and 3 or 1)
+  local edited = snapshot("toukyou", incsearch and (direction == "/" and 6 or 2) or 4)
   return { initial, edited }, function()
     input("<CR>")
     assert(vim.wait(3000, function()
@@ -515,40 +839,43 @@ end
 function tests.native_preview_follows_incsearch()
   for _, incsearch in ipairs({ true, false }) do
     with_editor(function(exec, channel)
-      local observed, finish = preview(exec, channel, incsearch)
-      eq({ { "touXkyou", "/", 1, incsearch }, { "toukyou", "/", incsearch and 3 or 1, incsearch } },
+      local observed, finish = preview(exec, channel, incsearch, "/")
+      eq({ { "touXkyou", "/", 4, incsearch }, { "toukyou", "/", incsearch and 6 or 4, incsearch } },
         observed, "standard preview before Enter")
-      eq({ 3, 0 }, finish(), "normal confirmation")
+      eq({ 6, 0 }, finish(), "normal confirmation")
     end)
   end
 end
 
 function tests.edited_search_line_changes_only_on_enter()
   for _, incsearch in ipairs({ true, false }) do
-    local standard
-    with_editor(function(exec, channel)
-      local finish
-      standard, finish = preview(exec, channel, incsearch)
-      finish()
-    end)
-    for _, scenario in ipairs({ "ready", "response-candidate" }) do
+    for _, direction in ipairs({ "/", "?" }) do
+      local standard
       with_editor(function(exec, channel)
-        enable(exec, scenario)
-        local observed, finish = preview(exec, channel, incsearch)
-        eq(standard, observed, "standard preview before Enter")
-        eq({}, exec([[return test_requests]]), "no request during editing")
-        local replaced = scenario == "response-candidate"
-        eq({ replaced and 4 or 2, 0 }, finish(), "search follows RPC response")
-        local events = exec([[return test_requests]])
-        eq(3, #events, "request, response and confirmation")
-        eq({ "request", "toukyou", "toukyou" }, events[1], "request uses final Original")
-        eq({ "response", "toukyou" }, { events[2][1], events[2][2] }, "Original persists until response")
-        eq("confirm", events[3][1], "confirmation follows response")
-        eq({ 0, -1 }, exec([[local selected, rejected, pattern = ...
-          return { vim.fn.match(selected, pattern), vim.fn.match(rejected, pattern) }]],
-          replaced and "応答専用" or "東京", replaced and "東京" or "応答専用", events[3][2]),
-          "confirmed expression follows response semantics")
+        local finish
+        standard, finish = preview(exec, channel, incsearch, direction)
+        finish()
       end)
+      for _, scenario in ipairs({ "ready", "response-candidate" }) do
+        with_editor(function(exec, channel)
+          enable(exec, scenario)
+          local observed, finish = preview(exec, channel, incsearch, direction)
+          eq(standard, observed, "standard preview before Enter")
+          eq({}, exec([[return test_requests]]), "no request during editing")
+          local replaced = scenario == "response-candidate"
+          local row = replaced and 7 or 5
+          eq({ direction == "/" and row or 8 - row, 0 }, finish(), "search follows RPC response")
+          local events = exec([[return test_requests]])
+          eq(3, #events, "request, response and confirmation")
+          eq({ "request", "toukyou", "toukyou" }, events[1], "request uses final Original")
+          eq({ "response", "toukyou" }, { events[2][1], events[2][2] }, "Original persists until response")
+          eq("confirm", events[3][1], "confirmation follows response")
+          eq({ 0, -1 }, exec([[local selected, rejected, pattern = ...
+            return { vim.fn.match(selected, pattern), vim.fn.match(rejected, pattern) }]],
+            replaced and "応答専用" or "東京", replaced and "東京" or "応答専用", events[3][2]),
+            "confirmed expression follows response semantics")
+        end)
+      end
     end
   end
 end
