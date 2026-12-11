@@ -1,0 +1,304 @@
+# 正本: requirements.md。各 false の根拠を各セルのコメントに示す。
+# Gherkin は観察可能な契約、Quint は入力更新と選択の遷移、
+# Alloy は候補の同値類と実行主体の責務を表す。
+# 一般的な証明を求める承認済み要求はないため Lean は選ばない。
+REQ-001:
+  text: 文字列または空入力で公開コマンドから開始する
+  gherkin: true # コマンド開始時の入力を観察する
+  quint: false # 公開名と入力源の解決。共通更新の遷移は REQ-023 で扱う
+  alloy: false # 関係の多重度ではない
+  lean: false # 一般的な証明の要求なし
+REQ-002:
+  text: 指定レジスタの内容で開始する
+  gherkin: true # 外部入力源から初期入力が得られる
+  quint: false # 入力源の解決はエディタ境界。共通更新は REQ-023
+  alloy: false # 構造の組合せを制限しない
+  lean: false # 一般的な証明の要求なし
+REQ-003:
+  text: 式展開結果で開始する
+  gherkin: true # 展開した文字列が見える
+  quint: false # 式展開はエディタ境界。共通更新は REQ-023
+  alloy: false # 構造の組合せを制限しない
+  lean: false # 一般的な証明の要求なし
+REQ-004:
+  text: 前の Input で繰り返す
+  gherkin: true # 再利用された入力を観察する
+  quint: true # 前の入力を保持し次のセッションに渡す
+  alloy: false # 時間をまたぐ記憶であり静的関係ではない
+  lean: false # 一般的な証明の要求なし
+REQ-005:
+  text: Lua のジャンプ公開操作は jump
+  gherkin: true # 公開 API を利用者が呼び出す
+  quint: false # 公開名とオプション入口。入力の遷移は REQ-023
+  alloy: false # 名前空間設計を関係モデル化する必要なし
+  lean: false # 一般的な証明の要求なし
+REQ-006:
+  text: 参照動作の順序付きファジー照合を使う
+  gherkin: true # 一致と不一致を観察する
+  quint: false # 状態遷移ではなく純粋な照合関数
+  alloy: false # 数値計算を伴う照合であり静的所有関係ではない
+  lean: false # アルゴリズム全体の証明は要求されていない
+REQ-007:
+  text: 参照動作のファジー順位を使う
+  gherkin: true # 順位と低得点除外が見える
+  quint: false # 純粋な得点計算。入力の制御遷移から切り離す
+  alloy: false # 数値得点の性質であり静的関係ではない
+  lean: false # 全入力についての順位同値の証明は要求されていない
+REQ-008:
+  text: 対象ウィンドウの可視行だけを探索する
+  gherkin: true # 可視範囲内外の候補を観察する
+  quint: false # 探索結果を入力として扱い可視領域の計算は抽象化する
+  alloy: false # 可視行のフィルタ条件であり独立した多重度要求ではない
+  lean: false # 一般的な証明の要求なし
+REQ-009:
+  text: 候補と選択用 Label を表示する
+  gherkin: true # 画面表示を観察する
+  quint: false # 描画を抽象化し候補集合を受け取る
+  alloy: false # 描画結果であり独立した構造制約ではない
+  lean: false # 一般的な証明の要求なし
+REQ-010:
+  text: 表示中の Label で候補を選択する
+  gherkin: true # 選択した候補への移動を観察する
+  quint: true # 選択前の候補の存在をガードにする
+  alloy: false # 選択操作の可否は状態遷移として扱う
+  lean: false # 一般的な証明の要求なし
+REQ-011:
+  text: 最良候補のキーで最上位候補を選択する
+  gherkin: true # 最上位への移動を観察する
+  quint: true # 候補が存在する場合の確定遷移
+  alloy: false # 操作のガードと効果であり静的構造ではない
+  lean: false # 一般的な証明の要求なし
+REQ-012:
+  text: Escape で Origin を維持して取り消す
+  gherkin: true # 取消後のウィンドウと位置を観察する
+  quint: true # Editing から Cancelled への安全な遷移
+  alloy: false # 操作前後の位置を比較する
+  lean: false # 任意操作列の証明は要求されていない
+REQ-013:
+  text: Backspace と C-h で末尾の一文字を削除する
+  gherkin: true # 編集後の日本語入力を観察する
+  quint: true # Unicode 文字単位のリストを短縮する
+  alloy: false # 入力列の更新であり静的関係ではない
+  lean: false # 全バイト列の証明は要求されていない
+REQ-014:
+  text: C-u で Input を空にする
+  gherkin: true # 空になった入力を観察する
+  quint: true # 入力を空リストへ更新する
+  alloy: false # 入力更新であり静的関係ではない
+  lean: false # 一般的な証明の要求なし
+REQ-015:
+  text: 通常・ビジュアル・オペレータ待機モードで使える
+  gherkin: true # 各モードの操作結果を観察する
+  quint: false # モード固有の選択や編集処理は Neovim の境界で確認する
+  alloy: false # モードごとの操作契約であり静的多重度ではない
+  lean: false # 一般的な証明の要求なし
+REQ-016:
+  text: multi_window の既定は true で現在タブ内のフォーカス可能なウィンドウを対象とする
+  gherkin: true # 別タブとフォーカス不能ウィンドウの候補がないことを観察する
+  quint: false # ウィンドウ列挙を入力境界として抽象化する
+  alloy: false # タブの所属構造を新たに制約する要求ではなく対象抽出の設定
+  lean: false # 一般的な証明の要求なし
+REQ-017:
+  text: multi_window false は現在ウィンドウだけを対象とする
+  gherkin: true # 対象外候補を観察する
+  quint: false # ウィンドウ列挙を入力境界として抽象化する
+  alloy: false # 設定に応じたフィルタであり所属多重度を制約しない
+  lean: false # 一般的な証明の要求なし
+REQ-018:
+  text: オペレータ待機中は現在ウィンドウだけを対象とする
+  gherkin: true # 別ウィンドウを選択できないことを観察する
+  quint: false # モード固有の対象抽出を Neovim 境界で確認する
+  alloy: false # モード条件付きのフィルタであり静的構造ではない
+  lean: false # 一般的な証明の要求なし
+REQ-019:
+  text: accept_keys の既定値を指定する
+  gherkin: true # ラベルの文字と順を観察する
+  quint: false # ラベルの描画割当を抽象化する
+  alloy: false # 順序付き割当であり候補の同値類とは別
+  lean: false # 一般的な証明の要求なし
+REQ-020:
+  text: accept_best_key の既定は enter
+  gherkin: true # キーによる最上位の選択を観察する
+  quint: false # キー解釈はエディタ境界。選択遷移は REQ-011
+  alloy: false # キー設定であり静的多重度ではない
+  lean: false # 一般的な証明の要求なし
+REQ-021:
+  text: ジャンプ用の既定キーマップを作らない
+  gherkin: true # 導入前後のキーマップを利用者が比較できる
+  quint: false # 設定の静的な契約であり入力遷移ではない
+  alloy: false # 対象キー集合の関係モデルを必要としない
+  lean: false # 一般的な証明の要求なし
+REQ-022:
+  text: 利用者向け文書にキーマップ設定例を書く
+  gherkin: true # 利用者が文書と設定例を確認する
+  quint: false # 文書成果物の契約であり状態遷移ではない
+  alloy: false # 文書の内容であり静的関係ではない
+  lean: false # 一般的な証明の要求なし
+REQ-023:
+  text: すべての入力更新で既存の判定に従い Migemo または Fuzzy を使う
+  gherkin: true # 入力に応じた候補の方式を観察する
+  quint: true # 開始・繰り返し・追加・削除・全消去の各更新で再評価する
+  alloy: false # 入力更新に依存する制御遷移
+  lean: false # 既存パーサーとの全入力同値の証明は要求されていない
+REQ-024:
+  text: 変換失敗をエラー通知する
+  gherkin: true # エラー通知が見える
+  quint: true # 変換失敗を伴う入力更新で通知を発生させる
+  alloy: false # 失敗に応じた状態変化
+  lean: false # 一般的な証明の要求なし
+REQ-025:
+  text: 変換失敗時は変換前の入力の Fuzzy で続ける
+  gherkin: true # 入力維持とファジー候補を観察する
+  quint: true # 失敗時にも Editing を保って方式だけ切り替える
+  alloy: false # 失敗前後の制御と入力の関係
+  lean: false # 一般的な証明の要求なし
+REQ-026:
+  text: 候補がなくても編集できる
+  gherkin: true # 入力を追加できる
+  quint: true # 空候補集合が編集操作を無効化しない
+  alloy: false # 候補なしでの遷移可否を扱う
+  lean: false # 一般的な証明の要求なし
+REQ-027:
+  text: 選択するまでは移動しない
+  gherkin: true # 入力中のウィンドウと位置を観察する
+  quint: true # 選択以外の操作前後で cursor を保存する
+  alloy: false # 移動の有無は時間に依存する
+  lean: false # 任意長の操作列の証明は要求されていない
+REQ-028:
+  text: Migemo の一致を可視行内かつ単一行内に限る
+  gherkin: true # 行をまたぐ一致が候補にならないことを観察する
+  quint: false # 正規表現の照合と可視範囲は入力境界
+  alloy: false # 文字列照合であり独立した関係多重度ではない
+  lean: false # 一般的な証明の要求なし
+REQ-029:
+  text: Migemo の一致先頭へ移動する
+  gherkin: true # 一致の先頭位置を観察する
+  quint: false # 照合が返す座標の意味は Neovim 境界で確認する
+  alloy: false # 文字列内の位置であり静的関係ではない
+  lean: false # 一般的な証明の要求なし
+REQ-030:
+  text: 同一バッファ位置の一致を一候補にまとめる
+  gherkin: true # 複数ウィンドウでの重複ラベルがないことを観察する
+  quint: false # 候補構成の同値類を Alloy に分離する
+  alloy: true # Hit と Candidate の関係を同一バッファ行列で一意にする
+  lean: false # 無限個の候補についての証明は要求されていない
+REQ-031:
+  text: Migemo の Origin と同じ位置の候補は最後
+  gherkin: true # 起点候補の順位が見える
+  quint: false # 順位関数であり入力制御遷移ではない
+  alloy: false # 距離を含む順序規則は具体例で確認する
+  lean: false # 一般的な証明の要求なし
+REQ-032:
+  text: Migemo は現在ウィンドウを優先して行距離列距離行列の順で並べる
+  gherkin: true # 同距離の候補の順位が見える
+  quint: false # 純粋な順位関数であり制御遷移ではない
+  alloy: false # 数値距離による辞書式順序
+  lean: false # 一般的な証明の要求なし
+REQ-033:
+  text: Migemo の別ウィンドウはタブ順で各内は行列順
+  gherkin: true # 別ウィンドウの候補順を観察する
+  quint: false # 純粋な順位関数であり制御遷移ではない
+  alloy: false # 順位関数であり多重度ではない
+  lean: false # 一般的な証明の要求なし
+REQ-034:
+  text: 日本語の候補位置は UTF-8 文字境界
+  gherkin: true # 日本語文字の先頭への移動を観察する
+  quint: false # 候補座標の符号化はエディタ境界で確認する
+  alloy: false # バイト列と文字境界はこの関係モデルの対象外
+  lean: false # 任意 UTF-8 列の証明は要求されていない
+REQ-035:
+  text: ファジー照合と順位付けは Go が担当する
+  gherkin: false # 実行言語の分担は利用者の応答だけから判定できない
+  quint: false # 計算主体の静的な責務
+  alloy: true # FuzzyMatch と FuzzyRank の担当関係
+  lean: false # 一般的な証明の要求なし
+REQ-036:
+  text: Migemo 変換は Go が担当する
+  gherkin: false # 実行言語の分担は利用者の応答だけから判定できない
+  quint: false # 計算主体の静的な責務
+  alloy: true # MigemoConvert の担当関係
+  lean: false # 一般的な証明の要求なし
+REQ-037:
+  text: Vim 正規表現での位置取得は Neovim が担当する
+  gherkin: false # 内部の担当関係そのものは外部応答ではない
+  quint: false # 計算主体の静的な責務
+  alloy: true # VimRegexPositions の担当関係
+  lean: false # 一般的な証明の要求なし
+REQ-038:
+  text: エディタ操作は Neovim が担当する
+  gherkin: false # 内部の担当関係そのものは外部応答ではない
+  quint: false # 計算主体の静的な責務
+  alloy: true # EditorOperations の担当関係
+  lean: false # 一般的な証明の要求なし
+REQ-039:
+  text: 既存の / と ? の動作を変更しない
+  gherkin: true # 既存検索の入出力を比較する
+  quint: false # 既存検索全体は別機能。ジャンプとの干渉は REQ-040/041
+  alloy: false # 回帰制約であり静的多重度ではない
+  lean: false # 全実行の非干渉証明は要求されていない
+REQ-040:
+  text: ジャンプは検索履歴へ書き込まない
+  gherkin: true # 前後の履歴を比較する
+  quint: true # 全ジャンプ遷移が履歴を保存する
+  alloy: false # 書込みという状態変化の禁止
+  lean: false # 一般的な証明の要求なし
+REQ-041:
+  text: ジャンプは @/ へ書き込まない
+  gherkin: true # 前後の検索レジスタを比較する
+  quint: true # 全ジャンプ遷移が検索レジスタを保存する
+  alloy: false # 書込みという状態変化の禁止
+  lean: false # 一般的な証明の要求なし
+REQ-042:
+  text: debug の既定値 false を受け付ける
+  gherkin: true # デバッグ無効の通常操作を観察する
+  quint: false # 公開設定の受付であり制御安全性とは独立
+  alloy: false # 設定の既定値であり関係多重度ではない
+  lean: false # デバッグ出力の同値証明は要求されていない
+REQ-043:
+  text: 選択・編集・取消と無視対象の制御文字を除いた入力文字を Input の末尾に追加する
+  gherkin: true # 追加後の入力を観察する
+  quint: true # 通常の Unicode 文字を末尾に追加し、無視対象の制御文字は REQ-044 で区別する
+  alloy: false # 文字列の更新であり静的関係ではない
+  lean: false # 一般的な証明の要求なし
+REQ-044:
+  text: 未割当の制御文字を無視する
+  gherkin: true # 入力が変わらないことを観察する
+  quint: true # Editing で入力を保存する遷移
+  alloy: false # キー入力に応じた状態変化であり静的関係ではない
+  lean: false # 一般的な証明の要求なし
+REQ-045:
+  text: Lua jump は参照動作の入力と繰り返しと公開設定を受け付ける
+  gherkin: true # オプション指定を伴う公開呼出しを観察する
+  quint: false # オプションの入口はエディタ境界。共通制御遷移とは独立
+  alloy: false # 公開引数の契約であり関係の多重度ではない
+  lean: false # 一般的な証明の要求なし
+REQ-046:
+  text: ジャンプの Lua 公開 API 名に pounce を含めない
+  gherkin: true # 公開 API 一覧で利用者が確認する
+  quint: false # 命名制約であり状態遷移ではない
+  alloy: false # 名前空間の関係モデルを必要としない
+  lean: false # 一般的な証明の要求なし
+REQ-047:
+  text: accept_keys の順を候補順位ごとの Label 順にする
+  gherkin: true # 表示ラベルの割当順を観察する
+  quint: false # キー表示の割当はエディタ境界で確認する
+  alloy: false # 順序付き割当であり候補の同値類とは別
+  lean: false # 一般的な証明の要求なし
+REQ-048:
+  text: 利用者の accept_best_key を反映する
+  gherkin: true # 指定したキーによる最上位選択を観察する
+  quint: false # キー解釈はエディタ境界。選択遷移は REQ-011
+  alloy: false # キー設定であり静的多重度ではない
+  lean: false # 一般的な証明の要求なし
+REQ-049:
+  text: 複数ウィンドウ探索からフォーカス不能ウィンドウを除外する
+  gherkin: true # フォーカス不能ウィンドウの候補と Label がないことを観察する
+  quint: false # ウィンドウ列挙とフィルタはエディタ境界として抽象化する
+  alloy: false # 探索対象のフィルタであり所属関係の多重度を制約しない
+  lean: false # 一般的な証明の要求なし
+REQ-050:
+  text: 選択または取消で終了したジャンプの候補ラベルと強調表示と入力プロンプトを消去する
+  gherkin: true # ジャンプ終了後に表示が残らないことを観察する
+  quint: false # REQ-009 と同じ描画境界の契約であり、内部の描画状態をモデルへ追加しない
+  alloy: false # 終了時の表示変更であり静的な関係多重度ではない
+  lean: false # 一般的な証明の要求なし
