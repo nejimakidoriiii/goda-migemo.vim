@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="134" height="60" viewBox="0 0 134 60">
+  <g transform="translate(0 16)" fill="none" stroke="#171a18" stroke-width="1.25" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M7 41V30H12A2.75 2.75 0 0 1 12 35.5H7"/>
+    <path d="M23 30A4 5.5 0 1 0 23 41A4 5.5 0 1 0 23 30Z"/>
+    <path d="M31 30L34 41L37 33L40 41L43 30"/>
+    <path d="M55 30H48V41H55M48 35.5H54"/>
+    <path d="M60 41V30H65A2.75 2.75 0 0 1 65 35.5H60M64 35.5L68 41"/>
+    <path d="M80 30H73V41H80M73 35.5H79"/>
+    <path d="M85 30H88A5.5 5.5 0 0 1 88 41H85Z"/>
+    <path d="M105 30H110A2.75 2.75 0 0 1 110 35.5H105V30M105 35.5H110A2.75 2.75 0 0 1 110 41H105Z"/>
+    <path d="M117 30L121.5 36L126 30M121.5 36V41"/>
+  </g>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      g { stroke: #c9d1d9; }
+    }
+  </style>
+</svg>
