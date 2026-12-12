@@ -3,6 +3,19 @@ if vim.fn.has("nvim-0.12") == 0 or vim.g.loaded_goda_migemo then
 end
 vim.g.loaded_goda_migemo = true
 
+vim.api.nvim_create_user_command("GodaMigemoJump", function(args)
+  require("goda_migemo").jump({ input = args.args })
+end, { nargs = "*" })
+vim.api.nvim_create_user_command("GodaMigemoJumpReg", function(args)
+  require("goda_migemo").jump({ input = { reg = args.args } })
+end, { nargs = 1 })
+vim.api.nvim_create_user_command("GodaMigemoJumpExpand", function(args)
+  require("goda_migemo").jump({ input = { expand = args.args } })
+end, { nargs = 1 })
+vim.api.nvim_create_user_command("GodaMigemoJumpRepeat", function()
+  require("goda_migemo").jump({ do_repeat = true })
+end, {})
+
 local pending_display
 local pending_leave
 local cmdline_generation = 0

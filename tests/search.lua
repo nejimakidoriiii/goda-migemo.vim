@@ -908,19 +908,21 @@ function tests.word_search_stays_native()
 end
 
 local function check_failure(scenario)
-  local lines = { "開始", "東京", "toukyou" }
-  local standard
-  with_editor(function(exec)
-    standard = result(exec, "/toukyou<CR>", lines)
-  end)
-  with_editor(function(exec)
-    enable(exec, scenario)
-    local actual = result(exec, "/toukyou<CR>", lines)
-    assert(exec([[return vim.wait(3000, function() return #test_notices > 0 end)]]),
-      scenario .. ": no failure notification")
-    actual.notices = {}
-    eq(standard, actual, scenario .. ": Original confirmed by standard search")
-  end)
+  local lines = { "toukyou", "東京", "開始", "東京", "toukyou" }
+  for _, direction in ipairs({ "/", "?" }) do
+    local standard
+    with_editor(function(exec)
+      standard = result(exec, direction .. "toukyou<CR>", lines, 3)
+    end)
+    with_editor(function(exec)
+      enable(exec, scenario)
+      local actual = result(exec, direction .. "toukyou<CR>", lines, 3)
+      assert(exec([[return vim.wait(3000, function() return #test_notices > 0 end)]]),
+        scenario .. ": no failure notification")
+      actual.notices = {}
+      eq(standard, actual, scenario .. ": Original confirmed by standard search")
+    end)
+  end
 end
 
 function tests.failure_preserves_standard_abbreviation()
@@ -954,6 +956,1100 @@ end
 
 function tests.rpc_failure_confirms_original()
   check_failure("rpc-error")
+end
+
+function tests.search_preserves_leading_and_trailing_case_modifiers_in_both_directions()
+  for _, direction in ipairs({ "/", "?" }) do
+    with_editor(function(exec)
+      enable(exec)
+      local lines = { "toukyou", "東京", "開始", "東京", "toukyou" }
+      local leading = result(exec, direction .. [[\ctoukyou<CR>]], lines, 3)
+      eq({ direction == "/" and 4 or 2, 0 }, leading.cursor, "leading modifier selects the Japanese match")
+      assert(leading.confirmed and leading.confirmed ~= [[\ctoukyou]], "expected a converted expression")
+      eq({ leading.confirmed, leading.confirmed, "" },
+        { leading.history, leading.pattern, leading.error }, "converted search state")
+      local trailing = result(exec, direction .. [[toukyou\c<CR>]], lines, 3)
+      eq({ direction == "/" and 5 or 1, 0 }, trailing.cursor, "trailing modifier selects the literal match")
+      eq({ [[toukyou\c]], [[toukyou\c]], [[toukyou\c]], "" },
+        { trailing.confirmed, trailing.history, trailing.pattern, trailing.error }, "unconverted search state")
+      eq({}, trailing.notices, "neither search reports an error")
+    end)
+  end
+end
+
+local function send_jump_keys(channel, input)
+  eq(#input, vim.rpcrequest(channel, "nvim_input", input), "queued input " .. input)
+end
+
+local function jump_position(exec)
+  return exec([[return { vim.api.nvim_get_current_win(), vim.api.nvim_win_get_cursor(0) }]])
+end
+
+local function jump_screen_row(exec, win, row)
+  return exec([[
+    local win, row = ...
+    local pos = vim.fn.screenpos(win, row, 1)
+    assert(pos.row > 0, "fixture line is not on screen")
+    local text, attrs = {}, {}
+    local last = math.min(vim.o.columns, vim.fn.win_screenpos(win)[2] + vim.api.nvim_win_get_width(win) - 1)
+    for col = pos.col, last do
+      text[#text + 1] = vim.fn.screenstring(pos.row, col)
+      attrs[#attrs + 1] = vim.fn.screenattr(pos.row, col)
+    end
+    return { table.concat(text), attrs }
+  ]], win, row)
+end
+
+local function jump_cell(exec, win, row, col)
+  return exec([[
+    local pos = vim.fn.screenpos(...)
+    return { vim.fn.screenstring(pos.row, pos.col), vim.fn.screenattr(pos.row, pos.col) }
+  ]], win, row, col)
+end
+
+local function wait_jump_display(check, label)
+  assert(vim.wait(1500, check), label)
+end
+
+local function jump_label(exec, win, row, label)
+  return jump_screen_row(exec, win, row)[1]:find(label, 1, true) ~= nil
+end
+
+local function start_jump(exec, channel, entry, mode, prefix)
+  if type(entry) == "string" then
+    local command = entry:match("^%S+")
+    eq(2, exec([[return vim.fn.exists(":" .. (...))]], command), command .. " is registered")
+  else
+    eq("function", exec([[return type(require("goda_migemo").jump)]]), "public Lua jump")
+  end
+  exec([[
+    local entry, mode = ...
+    _G.test_jump_outcome = nil
+    vim.keymap.set(mode, "<F6>", function()
+      local ok, err = pcall(function()
+        if type(entry) == "string" then
+          vim.cmd(entry)
+        else
+          require("goda_migemo").jump(entry)
+        end
+      end)
+      _G.test_jump_outcome = { ok, ok and "" or tostring(err) }
+    end)
+    vim.cmd.redraw()
+  ]], entry, mode or "n")
+  send_jump_keys(channel, (prefix or "") .. "<F6>")
+  return function(input)
+    send_jump_keys(channel, input)
+    local outcome
+    wait_jump_display(function()
+      outcome = exec([[return test_jump_outcome]])
+      return outcome ~= nil and outcome ~= vim.NIL
+    end, "jump did not finish after " .. input)
+    eq({ true, "" }, outcome, "jump completion")
+  end
+end
+
+local function wait_label(exec, win, row, label)
+  if not vim.wait(1500, function() return jump_label(exec, win, row, label) end) then
+    error(("label %s did not appear on line %d; rendered %q; notices %s; outcome %s"):format(
+      label, row, jump_screen_row(exec, win, row)[1], vim.inspect(exec([[return test_notices]])),
+      vim.inspect(exec([[return test_jump_outcome]]))))
+  end
+end
+
+function tests.jump_commands_and_lua_options_use_initial_input()
+  with_editor(function(exec, channel)
+    exec([[vim.keymap.set("c", "<CR>", "<CR>")]])
+    enable(exec)
+    buffer(exec, { "toukyou", "前東京後" }, 1)
+    exec([[vim.fn.setreg("z", "toukyou")]])
+    local win = jump_position(exec)[1]
+    local finish = start_jump(exec, channel, "GodaMigemoJump")
+    wait_jump_display(function() return command_line_display(exec) ~= "" end, "empty jump did not open")
+    assert(not command_line_display(exec):find("toukyou", 1, true), "no argument should start with empty input")
+    send_jump_keys(channel, "toukyou")
+    wait_label(exec, win, 2, "J")
+    finish("<Esc>")
+    for _, entry in ipairs({
+      "GodaMigemoJump toukyou", "GodaMigemoJumpReg z", "GodaMigemoJumpExpand <cword>",
+      "GodaMigemoJumpRepeat", { input = "toukyou" }, { input = { reg = "z" } },
+      { input = { expand = "<cword>" } }, { do_repeat = true },
+    }) do
+      finish = start_jump(exec, channel, entry)
+      wait_label(exec, win, 2, "J")
+      assert(command_line_display(exec):find("toukyou", 1, true), "prompt did not show the original input")
+      finish("<Esc>")
+    end
+  end)
+end
+
+function tests.jump_repeat_reconverts_search_register_input_against_the_new_buffer()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "開始", "あん", "中間" }, 1)
+    exec([[vim.fn.histadd("search", "previous"); vim.fn.setreg("/", "an")]])
+    local win = jump_position(exec)[1]
+    local finish = start_jump(exec, channel, "GodaMigemoJumpReg /")
+    wait_label(exec, win, 2, "J")
+    finish("J")
+    eq({ win, { 2, 0 } }, jump_position(exec), "register input selected the first match")
+    buffer(exec, { "開始", "中間", "前あん後" }, 1)
+    finish = start_jump(exec, channel, "GodaMigemoJumpRepeat")
+    wait_label(exec, win, 3, "J")
+    assert(command_line_display(exec):find("an", 1, true), "repeat did not show the raw input")
+    finish("<CR>")
+    eq({ win, { 3, 3 } }, jump_position(exec), "repeat selected a position in the updated buffer")
+    local events = exec([[return test_requests]])
+    eq({ "request", "response", "request", "response" },
+      vim.tbl_map(function(event) return event[1] end, events), "repeat converted again")
+    eq({ "an", "an" }, { events[1][3], events[3][3] }, "repeat requested the same raw input")
+    assert(events[2][3] ~= "an", "fixture must generate an expression different from the raw input")
+    eq({ "previous", "an" }, exec([[return { vim.fn.histget("search", -1), vim.fn.getreg("/") }]]),
+      "jump from the search register does not change either search value")
+  end)
+end
+
+function tests.jump_leading_modifiers_select_japanese_match_at_byte_start()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "開始", "前東京後" }, 1)
+    local win = jump_position(exec)[1]
+    local finish = start_jump(exec, channel, { input = [[\C\Vtoukyou]], debug = false })
+    wait_label(exec, win, 2, "J")
+    finish("<CR>")
+    eq({ win, { 2, 3 } }, jump_position(exec), "default best key moves to the match's first byte")
+  end)
+end
+
+function tests.jump_debug_output_is_opt_in()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "開始", "東京" }, 1)
+    local win = jump_position(exec)[1]
+    local function rendered(opts)
+      opts.input = "toukyou"
+      local finish = start_jump(exec, channel, opts)
+      wait_label(exec, win, 2, "J")
+      local row = jump_screen_row(exec, win, 2)
+      finish("<Esc>")
+      return row
+    end
+    local default = rendered({})
+    eq(default, rendered({ debug = false }), "debug is disabled by default")
+    assert(not vim.deep_equal(default, rendered({ debug = true })), "debug output was not enabled")
+  end)
+end
+
+function tests.jump_excluded_modifiers_use_the_entire_input_for_fuzzy()
+  for _, input in ipairs({ [[toukyou\c]], [[\v\mtoukyou]], [[\c\Ctoukyou]], "toukyou\\" }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      buffer(exec, { "開始", "東京", "toukyou", "前" .. input }, 1)
+      local origin = jump_position(exec)
+      local japanese = jump_screen_row(exec, origin[1], 2)
+      local stripped = jump_screen_row(exec, origin[1], 3)
+      local finish = start_jump(exec, channel, { input = input })
+      wait_label(exec, origin[1], 4, "J")
+      eq(japanese, jump_screen_row(exec, origin[1], 2), "excluded input did not decorate the Japanese match")
+      eq(stripped, jump_screen_row(exec, origin[1], 3), "excluded input did not match without its modifiers")
+      eq({}, exec([[return test_requests]]), "excluded input did not request conversion")
+      eq({}, exec([[return test_notices]]), "excluded input did not notify")
+      finish("J")
+      eq({ origin[1], { 4, 3 } }, jump_position(exec), "selected the entire unconverted input")
+    end)
+  end
+end
+
+function tests.jump_does_not_join_regex_matches_across_lines()
+  with_editor(function(exec, channel)
+    enable(exec)
+    exec([=[
+      local request = vim.fn["goda#request"]
+      vim.fn["goda#request"] = function(plugin, method, ...)
+        local response = request(plugin, method, ...)
+        if method == "query" then
+          return [[\%(東京\|東\n京\)]]
+        end
+        return response
+      end
+    ]=])
+    buffer(exec, { "開始", "前東", "京後", "前東京後" }, 1)
+    eq({ 2, 4 }, exec([[return vim.fn.searchpos("東\\n京", "nW")]]), "fixture contains a whole-buffer match")
+    local origin = jump_position(exec)
+    local before_left = jump_screen_row(exec, origin[1], 2)
+    local before_right = jump_screen_row(exec, origin[1], 3)
+    local finish = start_jump(exec, channel, "GodaMigemoJump toukyou")
+    wait_label(exec, origin[1], 4, "J")
+    eq(before_left, jump_screen_row(exec, origin[1], 2), "no candidate at the end of the first line")
+    eq(before_right, jump_screen_row(exec, origin[1], 3), "no candidate at the start of the second line")
+    finish("J")
+    eq({ origin[1], { 4, 3 } }, jump_position(exec), "same-line match was selectable")
+  end)
+end
+
+local function search_state(exec)
+  return exec([[
+    local entries = {}
+    for i = 1, vim.fn.histnr("search") do
+      entries[i] = vim.fn.histget("search", i)
+    end
+    return { entries, vim.fn.getreg("/") }
+  ]])
+end
+
+function tests.jump_edit_replaces_display_and_selection_in_the_same_session()
+  for _, restore in ipairs({ false, true }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      buffer(exec, { "開始", "東京", "", "toukyou." }, 1)
+      exec([[vim.fn.histadd("search", "older"); vim.fn.histadd("search", "newer"); vim.fn.setreg("/", "saved")]])
+      local original_search = search_state(exec)
+      local origin = jump_position(exec)
+      local win = origin[1]
+      local japanese = jump_screen_row(exec, win, 2)
+      local roman = jump_screen_row(exec, win, 4)
+      local kyou = jump_cell(exec, win, 2, 4)
+      local finish = start_jump(exec, channel, "GodaMigemoJump toukyou")
+      wait_label(exec, win, 2, "J")
+      local match = jump_cell(exec, win, 2, 4)
+      eq("京", match[1], "Migemo match cell not covered by the label")
+      assert(kyou[2] ~= match[2], "Migemo match was not highlighted")
+      eq(origin, jump_position(exec), "origin during Migemo editing")
+      eq(original_search, search_state(exec), "search state during Migemo editing")
+
+      send_jump_keys(channel, ".")
+      wait_label(exec, win, 4, "J")
+      eq(japanese, jump_screen_row(exec, win, 2), "obsolete Migemo label and highlighting were removed")
+      eq(origin, jump_position(exec), "origin during fuzzy editing")
+      eq(original_search, search_state(exec), "search state during fuzzy editing")
+
+      if restore then
+        send_jump_keys(channel, "<BS>")
+        wait_label(exec, win, 2, "J")
+        send_jump_keys(channel, "<C-u>")
+        wait_jump_display(function()
+          return vim.deep_equal(japanese, jump_screen_row(exec, win, 2))
+            and vim.deep_equal(roman, jump_screen_row(exec, win, 4))
+            and not command_line_display(exec):find("toukyou", 1, true)
+        end, "clear did not remove the input and both candidate displays")
+        send_jump_keys(channel, "toukyou")
+        wait_label(exec, win, 2, "J")
+        finish("<Esc>")
+        eq(origin, jump_position(exec), "origin after Escape")
+      else
+        finish("J")
+        eq({ win, { 4, 0 } }, jump_position(exec), "J selected the newly displayed fuzzy candidate")
+      end
+      eq(japanese, jump_screen_row(exec, win, 2), "Japanese line restored at termination")
+      eq(roman, jump_screen_row(exec, win, 4), "Roman line restored at termination")
+      eq("", command_line_display(exec), "prompt cleared at termination")
+      eq(original_search, search_state(exec), "terminal search state")
+      if not restore then
+        exec([[vim.api.nvim_win_set_cursor(0, {1, 0})]])
+        finish = start_jump(exec, channel, "GodaMigemoJumpRepeat")
+        wait_label(exec, win, 4, "J")
+        assert(command_line_display(exec):find("toukyou.", 1, true), "repeat did not restore the edited input")
+        eq(japanese, jump_screen_row(exec, win, 2), "repeat did not restore the obsolete Migemo candidate")
+        finish("J")
+        eq({ win, { 4, 0 } }, jump_position(exec), "repeat selected the fuzzy candidate")
+      end
+    end)
+  end
+end
+
+function tests.jump_scores_multibyte_gaps_before_selecting_the_best()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win = jump_position(exec)[1]
+    for _, case in ipairs({ { "f・b", 2 }, { "f_b", 1 } }) do
+      buffer(exec, { case[1], "foo_bar", "", "", "origin" }, 5)
+      local finish = start_jump(exec, channel, "GodaMigemoJump fb")
+      wait_label(exec, win, case[2], "J")
+      finish("<CR>")
+      eq({ win, { case[2], 0 } }, jump_position(exec), "best candidate after proximity adjustment")
+    end
+  end)
+end
+
+function tests.jump_respects_window_local_folds()
+  for _, case in ipairs({ { "toukyou", "東京" }, { "fb", "fb" } }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      buffer(exec, { "origin", "", case[2], "", "" }, 1)
+      local origin = jump_position(exec)
+      local other = exec([[
+        vim.cmd("split")
+        local other = vim.api.nvim_get_current_win()
+        vim.cmd("2,4fold")
+        vim.cmd("2foldopen")
+        vim.api.nvim_set_current_win(...)
+        vim.cmd("2,4fold")
+        return other
+      ]], origin[1])
+      local finish = start_jump(exec, channel, { input = case[1] })
+      wait_label(exec, other, 3, "J")
+      finish("J")
+      eq({ other, { 3, 0 } }, jump_position(exec), "only the open window offers a folded match")
+      exec([[
+        vim.cmd("2foldclose")
+        vim.api.nvim_set_current_win(...)
+      ]], origin[1])
+      finish = start_jump(exec, channel, { input = case[1] })
+      wait_jump_display(function() return command_line_display(exec):find(case[1], 1, true) end,
+        "jump with closed folds did not start")
+      send_jump_keys(channel, "<CR>.")
+      wait_jump_display(function() return command_line_display(exec):find(case[1] .. ".", 1, true) end,
+        "Enter selected a folded match")
+      finish("<Esc>")
+      eq(origin, jump_position(exec), "closed folds exclude their interior")
+      exec([[vim.cmd("2foldopen")]])
+      finish = start_jump(exec, channel, { input = case[1], multi_window = false })
+      wait_label(exec, origin[1], 3, "J")
+      finish("J")
+      eq({ origin[1], { 3, 0 } }, jump_position(exec), "opening the fold restores the match")
+    end)
+  end
+end
+
+function tests.jump_includes_partially_displayed_wrapped_lines()
+  for _, case in ipairs({ { "toukyou", "東京" }, { "fb", "fb" } }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      buffer(exec, { "origin", "", "", case[2] .. ("z"):rep(240), "" }, 1)
+      local win = exec([[
+        vim.o.display = "lastline"
+        vim.cmd("split")
+        vim.wo.wrap = true
+        vim.api.nvim_win_set_height(0, 3)
+        return vim.api.nvim_get_current_win()
+      ]])
+      local opts = { input = case[1], multi_window = false }
+      local finish = start_jump(exec, channel, opts)
+      wait_jump_display(function() return command_line_display(exec):find(case[1], 1, true) end,
+        "jump with offscreen line did not start")
+      eq(0, exec([[return vim.fn.screenpos(0, 4, 1).row]]), "wrapped line is completely offscreen")
+      send_jump_keys(channel, "<CR>.")
+      wait_jump_display(function() return command_line_display(exec):find(case[1] .. ".", 1, true) end,
+        "Enter selected a wholly offscreen line")
+      finish("<Esc>")
+      eq({ win, { 1, 0 } }, jump_position(exec), "offscreen line was not selected")
+      exec([[vim.api.nvim_win_set_height(0, 4); vim.cmd.redraw({bang = true})]])
+      eq(3, exec([[return vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].botline]]),
+        "wrapped line is not fully displayed")
+      eq(vim.fn.strcharpart(case[2], 0, 1), jump_cell(exec, win, 4, 1)[1], "partially visible match")
+      finish = start_jump(exec, channel, opts)
+      wait_label(exec, win, 4, "J")
+      finish("J")
+      eq({ win, { 4, 0 } }, jump_position(exec), "partially visible line selected")
+    end)
+  end
+end
+
+function tests.jump_labels_only_displayable_candidates()
+  for _, case in ipairs({ { "toukyou", "東京" }, { "fb", "fb" } }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      local prefix = (" "):rep(30)
+      buffer(exec, { "origin", prefix .. case[2], "", case[2] }, 1)
+      local win = exec([[
+        vim.cmd("vsplit")
+        vim.wo.wrap = false
+        vim.api.nvim_win_set_width(0, 40)
+        return vim.api.nvim_get_current_win()
+      ]])
+      local opts = { input = case[1], accept_keys = "XY", multi_window = false }
+      local finish = start_jump(exec, channel, opts)
+      wait_label(exec, win, 2, "X")
+      wait_label(exec, win, 4, "Y")
+      finish("X")
+      eq({ win, { 2, #prefix } }, jump_position(exec), "visible first label selected")
+      exec([[
+        vim.api.nvim_win_set_cursor(0, {1, 0})
+        vim.cmd("normal! 0")
+        vim.api.nvim_win_set_width(0, 20)
+      ]])
+      finish = start_jump(exec, channel, opts)
+      wait_label(exec, win, 4, "X")
+      assert(not jump_label(exec, win, 4, "Y"), "second label must not be displayed")
+      send_jump_keys(channel, "Y")
+      wait_jump_display(function() return command_line_display(exec):find(case[1] .. "Y", 1, true) end,
+        "undisplayed label key did not edit the input")
+      eq({ win, { 1, 0 } }, jump_position(exec), "undisplayed label did not select")
+      finish("<Esc>")
+      finish = start_jump(exec, channel, opts)
+      wait_label(exec, win, 4, "X")
+      finish("X")
+      eq({ win, { 4, 0 } }, jump_position(exec), "first label goes to the next visible candidate")
+      exec([[vim.api.nvim_win_set_cursor(0, {1, 0})]])
+      finish = start_jump(exec, channel, opts)
+      wait_label(exec, win, 4, "X")
+      finish("<CR>")
+      eq({ win, { 2, #prefix } }, jump_position(exec), "Enter still selects the highest ranked candidate")
+      buffer(exec, { "origin", prefix .. case[2] }, 1)
+      exec([[vim.cmd("normal! 0")]])
+      finish = start_jump(exec, channel, opts)
+      wait_jump_display(function() return command_line_display(exec):find(case[1], 1, true) end,
+        "jump with an offscreen match did not start")
+      send_jump_keys(channel, "X")
+      wait_jump_display(function() return command_line_display(exec):find(case[1] .. "X", 1, true) end,
+        "first label was assigned to an offscreen match")
+      finish("<Esc>")
+      eq({ win, { 1, 0 } }, jump_position(exec), "offscreen label did not select")
+      local other = exec([[
+        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+          if win ~= vim.api.nvim_get_current_win() then
+            vim.wo[win].wrap = false
+            return win
+          end
+        end
+      ]])
+      opts.multi_window = true
+      finish = start_jump(exec, channel, opts)
+      wait_label(exec, other, 2, "X")
+      assert(not jump_label(exec, other, 2, "Y"), "the same position has only one label")
+      finish("X")
+      eq({ other, { 2, #prefix } }, jump_position(exec), "label selects the window where it is visible")
+    end)
+  end
+end
+
+function tests.jump_labels_respect_closed_fold_display()
+  for _, case in ipairs({ { "fb", "fb" }, { "toukyou", "東京" } }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      buffer(exec, { "origin", (" "):rep(30) .. case[2], "", "" }, 1)
+      local other = jump_position(exec)[1]
+      local win = exec([[
+        vim.cmd("vsplit")
+        vim.wo.wrap = false
+        vim.api.nvim_win_set_width(0, 20)
+        vim.cmd("2,4fold")
+        return vim.api.nvim_get_current_win()
+      ]])
+      local opts = { input = case[1], accept_keys = "XY", multi_window = false }
+      for _, command in ipairs({ "2foldopen", "2foldclose" }) do
+        exec([[vim.cmd(...)]], command)
+        local finish = start_jump(exec, channel, opts)
+        wait_jump_display(function() return command_line_display(exec):find(case[1], 1, true) end,
+          "jump did not start")
+        assert(not jump_label(exec, win, 2, "X"), "no label for hidden text")
+        send_jump_keys(channel, "X")
+        wait_jump_display(function() return command_line_display(exec):find(case[1] .. "X", 1, true) end,
+          "hidden label key did not edit")
+        finish("<Esc>")
+        eq({ win, { 1, 0 } }, jump_position(exec), "hidden label did not move")
+      end
+      exec([[vim.api.nvim_win_set_width(0, 40)]])
+      local finish = start_jump(exec, channel, opts)
+      wait_jump_display(function() return command_line_display(exec):find(case[1], 1, true) end, "jump did not start")
+      assert(not jump_label(exec, win, 2, "X"), "fold summary does not expose the match")
+      finish("<CR>")
+      eq({ win, { 2, 30 } }, jump_position(exec), "best key still selects the folded match")
+      exec([[
+        vim.api.nvim_win_set_cursor(0, {1, 0})
+        vim.wo.foldtext = ""
+      ]])
+      finish = start_jump(exec, channel, opts)
+      wait_label(exec, win, 2, "X")
+      finish("X")
+      eq({ win, { 2, 30 } }, jump_position(exec), "empty foldtext displays the original match")
+      exec([[
+        vim.api.nvim_win_set_cursor(0, {1, 0})
+        vim.api.nvim_win_set_width(0, 20)
+      ]])
+      opts.multi_window = true
+      finish = start_jump(exec, channel, opts)
+      wait_label(exec, other, 2, "X")
+      assert(not jump_label(exec, win, 2, "X"), "only the visible window has a label")
+      finish("X")
+      eq({ other, { 2, 30 } }, jump_position(exec), "label selects the visible window")
+      exec([[
+        vim.api.nvim_win_set_cursor(0, {1, 0})
+        vim.cmd("2,4fold")
+        vim.api.nvim_set_current_win(...)
+      ]], win)
+      finish = start_jump(exec, channel, opts)
+      wait_jump_display(function() return command_line_display(exec):find(case[1], 1, true) end, "jump did not start")
+      assert(not jump_label(exec, win, 2, "X") and not jump_label(exec, other, 2, "X"),
+        "neither window displays the match")
+      send_jump_keys(channel, "X")
+      wait_jump_display(function() return command_line_display(exec):find(case[1] .. "X", 1, true) end,
+        "invisible alternatives must not register a label")
+      finish("<Esc>")
+      eq({ win, { 1, 0 } }, jump_position(exec), "no hidden alternative selected")
+    end)
+  end
+end
+
+function tests.jump_keeps_near_zero_fuzzy_hit_in_another_window()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "origin", "" }, 1)
+    local origin = jump_position(exec)
+    local other = exec([[
+      vim.cmd("belowright new")
+      local win = vim.api.nvim_get_current_win()
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "", "f東京01bar" })
+      vim.api.nvim_set_current_win(...)
+      return win
+    ]], origin[1])
+    local finish = start_jump(exec, channel, { input = "fb", accept_keys = "XY" })
+    wait_label(exec, other, 2, "X")
+    finish("X")
+    eq({ other, { 2, 0 } }, jump_position(exec), "positive score survived filtering")
+    exec([[
+      vim.api.nvim_buf_set_lines(0, 1, 2, false, { "f東京012bar" })
+      vim.api.nvim_set_current_win(...)
+    ]], origin[1])
+    finish = start_jump(exec, channel, { input = "fb", accept_keys = "XY" })
+    wait_jump_display(function() return command_line_display(exec):find("fb", 1, true) end, "jump did not start")
+    send_jump_keys(channel, "X")
+    wait_jump_display(function() return command_line_display(exec):find("fbX", 1, true) end, "negative score survived")
+    finish("<Esc>")
+    eq(origin, jump_position(exec), "excluded candidate did not move")
+  end)
+end
+
+function tests.jump_selects_nonconsecutive_japanese_fuzzy_match()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win = jump_position(exec)[1]
+    for _, case in ipairs({ { "関東から京都", 3 }, { "東から京都", 0 } }) do
+      buffer(exec, { "開始", case[1] }, 1)
+      local finish = start_jump(exec, channel, { input = "東京", accept_keys = "XY" })
+      wait_label(exec, win, 2, "X")
+      finish("X")
+      eq({ win, { 2, case[2] } }, jump_position(exec), "jump reached the first matched character")
+    end
+  end)
+end
+
+function tests.jump_restores_japanese_fuzzy_match_start()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win = jump_position(exec)[1]
+    for _, case in ipairs({
+      { "東/JR東京", 0 },
+      { "西/JR東京", 6 },
+      { "東JR東京", 0 },
+      { "西JR東京", 5 },
+    }) do
+      buffer(exec, { "開始", case[1] }, 1)
+      local finish = start_jump(exec, channel, { input = "東京", accept_keys = "XY" })
+      wait_label(exec, win, 2, "X")
+      finish("X")
+      eq({ win, { 2, case[2] } }, jump_position(exec), case[1] .. " label destination")
+    end
+  end)
+end
+
+function tests.jump_restores_japanese_fuzzy_start_after_earlier_match()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "開始", "f東123_ff東x" }, 1)
+    local win = jump_position(exec)[1]
+    local finish = start_jump(exec, channel, { input = "f東x", accept_keys = "XY" })
+    wait_label(exec, win, 2, "X")
+    finish("X")
+    eq({ win, { 2, 9 } }, jump_position(exec), "label destination after earlier match")
+  end)
+end
+
+function tests.jump_ranks_restored_japanese_fuzzy_start()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win = jump_position(exec)[1]
+    for _, case in ipairs({ { 0, 2 }, { 3, 1 } }) do
+      buffer(exec, { "東JR東京", "東京" }, 1)
+      exec("vim.api.nvim_win_set_cursor(0, { 1, ... })", case[1])
+      local finish = start_jump(exec, channel, { input = "東京", accept_keys = "XY" })
+      wait_label(exec, win, 2, case[1] == 0 and "X" or "Y")
+      finish("<CR>")
+      eq({ win, { case[2], 0 } }, jump_position(exec), "best destination from column " .. case[1])
+    end
+  end)
+end
+
+function tests.jump_preserves_fuzzy_line_end_ranking_and_match_start()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win = jump_position(exec)[1]
+    for _, case in ipairs({
+      { "東", { "開始", "JR東日本", "JR東" }, 2 },
+      { "fb", { "開始", "ffb" }, 0 },
+    }) do
+      buffer(exec, case[2], 1)
+      local finish = start_jump(exec, channel, { input = case[1] })
+      wait_label(exec, win, 2, "J")
+      finish("<CR>")
+      eq({ win, { 2, case[3] } }, jump_position(exec), "reference fuzzy destination")
+    end
+  end)
+end
+
+function tests.jump_respects_cmdheight_configuration()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "origin", "fb" }, 1)
+    exec([[
+      local getcharstr = vim.fn.getcharstr
+      _G.test_jump_reads = 0
+      vim.fn.getcharstr = function(...)
+        test_jump_reads = test_jump_reads + 1
+        return getcharstr(...)
+      end
+    ]])
+    local win = jump_position(exec)[1]
+    for index, case in ipairs({
+      { 0, false, 0, "<Esc>" }, { 0, true, 1, "J" }, { 0, nil, 1, "<Esc>" }, { 2, nil, 2, "J" },
+    }) do
+      exec([[
+        vim.o.cmdheight = ...
+        vim.api.nvim_win_set_cursor(0, {1, 0})
+      ]], case[1])
+      local finish = start_jump(exec, channel, { input = "fb", increase_cmd_height_if_zero = case[2] })
+      wait_jump_display(function() return exec([[return test_jump_reads]]) == index end, "not waiting for input")
+      eq(case[3], exec([[return vim.o.cmdheight]]), "command height during input")
+      finish(case[4])
+      eq(case[1], exec([[return vim.o.cmdheight]]), "command height after input")
+      eq({ win, { case[4] == "J" and 2 or 1, 0 } }, jump_position(exec), "jump or cancel")
+    end
+  end)
+end
+
+function tests.jump_edits_utf8_and_continues_without_candidates()
+  with_editor(function(exec, channel)
+    enable(exec)
+    exec([[
+      local getcharstr = vim.fn.getcharstr
+      _G.test_jump_reads = 0
+      vim.fn.getcharstr = function(...)
+        test_jump_reads = test_jump_reads + 1
+        return getcharstr(...)
+      end
+    ]])
+    buffer(exec, { "開始", "前東京後" }, 1)
+    local origin = jump_position(exec)
+    local before = jump_screen_row(exec, origin[1], 2)
+    local finish = start_jump(exec, channel, { input = "な" })
+    local function prompt_has(input)
+      wait_jump_display(function()
+        return command_line_display(exec):find(input, 1, true) ~= nil
+      end, "prompt did not show " .. input)
+    end
+    prompt_has("な")
+    eq(before, jump_screen_row(exec, origin[1], 2), "no candidate for unrelated input")
+    eq(origin, jump_position(exec), "origin without candidates")
+    send_jump_keys(channel, "<C-h>")
+    wait_jump_display(function() return not command_line_display(exec):find("な", 1, true) end, "input did not clear")
+    send_jump_keys(channel, "<BS>東")
+    prompt_has("東")
+    wait_label(exec, origin[1], 2, "J")
+    send_jump_keys(channel, "京")
+    prompt_has("東京")
+    local reads = exec([[return test_jump_reads]])
+    local prompt = command_line_display(exec)
+    local candidate = jump_screen_row(exec, origin[1], 2)
+    eq(origin, jump_position(exec), "origin before unassigned control key")
+    assert(candidate[1]:find("J", 1, true), "candidate before unassigned control key")
+    send_jump_keys(channel, "<C-b>")
+    wait_jump_display(function()
+      return exec([[return test_jump_reads]]) > reads
+    end, "jump did not return to input waiting after <C-b>")
+    eq(prompt, command_line_display(exec), "input unchanged after <C-b>")
+    eq(candidate, jump_screen_row(exec, origin[1], 2), "candidate label and highlight unchanged after <C-b>")
+    eq(origin, jump_position(exec), "window and cursor unchanged after <C-b>")
+    send_jump_keys(channel, "<C-h>")
+    wait_jump_display(function()
+      local display = command_line_display(exec)
+      return display:find("東", 1, true) and not display:find("京", 1, true)
+    end, "Ctrl-H did not remove the last UTF-8 character")
+    send_jump_keys(channel, "京")
+    prompt_has("東京")
+    send_jump_keys(channel, "<BS>")
+    wait_jump_display(function()
+      local display = command_line_display(exec)
+      return display:find("東", 1, true) and not display:find("京", 1, true)
+    end, "Backspace did not remove the last UTF-8 character")
+    finish("J")
+    eq({ origin[1], { 2, 3 } }, jump_position(exec), "fuzzy UTF-8 byte boundary")
+  end)
+end
+
+function tests.jump_dictionary_failure_notifies_and_selects_using_raw_input()
+  with_editor(function(exec, channel)
+    enable(exec, "missing-dictionary")
+    exec([[
+      vim.notify = function(message, severity)
+        table.insert(test_notices, { tostring(message), severity })
+      end
+      vim.fn.histadd("search", "previous")
+      vim.fn.setreg("/", "saved")
+    ]])
+    buffer(exec, { "開始", "東京", "toukyou", [[前\ctoukyou]] }, 1)
+    local origin = jump_position(exec)
+    local original_search = search_state(exec)
+    local japanese = jump_screen_row(exec, origin[1], 2)
+    local finish = start_jump(exec, channel, { input = [[\ctoukyou]] })
+    wait_label(exec, origin[1], 4, "J")
+    wait_jump_display(function() return #exec([[return test_notices]]) > 0 end, "no conversion error notification")
+    local notices = exec([[return test_notices]])
+    eq(1, #notices, "one conversion error notification")
+    assert(vim.startswith(notices[1][1], "goda-migemo: "), "wrong notification prefix")
+    eq(vim.log.levels.ERROR, notices[1][2], "notification severity")
+    eq(japanese, jump_screen_row(exec, origin[1], 2), "failed conversion did not mark Japanese text")
+    eq(origin, jump_position(exec), "origin after failed conversion, before selection")
+    eq(original_search, search_state(exec), "search state after conversion failure")
+    finish("<CR>")
+    eq({ origin[1], { 4, 3 } }, jump_position(exec), "selection uses the raw query including its prefix")
+    eq(original_search, search_state(exec), "search state after fallback selection")
+  end)
+end
+
+function tests.jump_rejects_an_invalid_vim_expression_and_continues()
+  with_editor(function(exec, channel)
+    enable(exec)
+    exec([=[
+      local request = vim.fn["goda#request"]
+      vim.fn["goda#request"] = function(plugin, method, ...)
+        local response = request(plugin, method, ...)
+        return method == "query" and [[\(]] or response
+      end
+      vim.notify = function(message, severity)
+        table.insert(test_notices, { tostring(message), severity })
+      end
+    ]=])
+    buffer(exec, { "開始", "東京", "toukyou" }, 1)
+    local win = jump_position(exec)[1]
+    local finish = start_jump(exec, channel, "GodaMigemoJump toukyou")
+    wait_label(exec, win, 3, "J")
+    wait_jump_display(function() return #exec([[return test_notices]]) == 1 end, "missing invalid expression notice")
+    local notice = exec("return test_notices[1]")
+    assert(vim.startswith(notice[1], "goda-migemo: "), "wrong notification prefix")
+    eq(vim.log.levels.ERROR, notice[2], "notification severity")
+    finish("J")
+    eq({ win, { 3, 0 } }, jump_position(exec), "invalid expression did not interrupt fuzzy selection")
+  end)
+end
+
+function tests.jump_custom_labels_follow_rank_and_deduplicate_window_hits()
+  for _, duplicate in ipairs({ false, true }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      buffer(exec, { "開始", "東京   東京" }, 1)
+      local win = jump_position(exec)[1]
+      if duplicate then
+        exec([[vim.cmd.vsplit(); vim.api.nvim_set_current_win(...)]], win)
+      end
+      local finish = start_jump(exec, channel, { input = "toukyou", accept_keys = "XY" })
+      wait_label(exec, win, 2, "X")
+      local rendered = jump_screen_row(exec, win, 2)[1]
+      local x, y = rendered:find("X", 1, true), rendered:find("Y", 1, true)
+      assert(x and y and x < y, "X and Y were not displayed in rank order on the two matches")
+      finish("Y")
+      eq({ win, { 2, 9 } }, jump_position(exec), "Y selects the distinct second match")
+    end)
+  end
+end
+
+function tests.jump_fuzzy_uses_reference_rank_and_rejects_reversed_subsequence()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "fb", "foo_bar", "foobar", "barfoo", "開始" }, 5)
+    local win = jump_position(exec)[1]
+    local below_cutoff = jump_screen_row(exec, win, 3)
+    local wrong_order = jump_screen_row(exec, win, 4)
+    local before = jump_cell(exec, win, 1, 2)
+    local finish = start_jump(exec, channel, { input = "fb", accept_best_key = "<Tab>" })
+    wait_label(exec, win, 1, "J")
+    wait_label(exec, win, 2, "F")
+    local match = jump_cell(exec, win, 1, 2)
+    eq("b", match[1], "Fuzzy match cell not covered by the label")
+    assert(before[2] ~= match[2], "Fuzzy match was not highlighted")
+    eq(below_cutoff, jump_screen_row(exec, win, 3), "reference cutoff excludes foobar")
+    eq(wrong_order, jump_screen_row(exec, win, 4), "a reversed subsequence is not a hit")
+    finish("<Tab>")
+    eq({ win, { 1, 0 } }, jump_position(exec), "custom best key selects fb")
+  end)
+end
+
+local function split_jump_fixture(exec, text)
+  buffer(exec, { "開始", "前" .. text .. "後" }, 1)
+  return unpack(exec([[
+    local origin = vim.api.nvim_get_current_win()
+    vim.cmd("belowright new")
+    local other = vim.api.nvim_get_current_win()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "開始", ... })
+    vim.api.nvim_set_current_win(origin)
+    vim.cmd.redraw()
+    return { origin, other }
+  ]], text))
+end
+
+function tests.jump_restores_both_windows_after_every_termination()
+  for _, case in ipairs({ { "toukyou", "東京" }, { "fb", "fb" } }) do
+    for _, ending in ipairs({ "F", "<CR>", "<Esc>" }) do
+      with_editor(function(exec, channel)
+        enable(exec)
+        local win, other = split_jump_fixture(exec, case[2])
+        buffer(exec, { "開始", case[2] }, 1)
+        local left, right = jump_screen_row(exec, win, 2), jump_screen_row(exec, other, 2)
+        local origin = jump_position(exec)
+        local finish = start_jump(exec, channel, { input = case[1] })
+        wait_label(exec, win, 2, "J")
+        wait_label(exec, other, 2, "F")
+        finish(ending)
+        eq(left, jump_screen_row(exec, win, 2), "current window display after " .. ending)
+        eq(right, jump_screen_row(exec, other, 2), "other window display after " .. ending)
+        eq("", command_line_display(exec), "prompt after " .. ending)
+        if ending == "<Esc>" then
+          eq(origin, jump_position(exec), "position after cancellation")
+        end
+      end)
+    end
+  end
+end
+
+function tests.jump_default_search_can_select_the_label_in_another_window()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win, other = split_jump_fixture(exec, "東京")
+    local other_before = jump_screen_row(exec, other, 2)
+    local finish = start_jump(exec, channel, "GodaMigemoJump toukyou")
+    wait_label(exec, win, 2, "J")
+    wait_label(exec, other, 2, "F")
+    finish("F")
+    eq({ other, { 2, 0 } }, jump_position(exec), "selected the displayed label in another window")
+    eq(other_before, jump_screen_row(exec, other, 2), "selected window's display was restored")
+    assert(not jump_label(exec, win, 2, "J"), "old window kept its label")
+  end)
+end
+
+function tests.jump_single_window_option_and_operator_pending_exclude_other_windows()
+  for _, mode in ipairs({ "n", "o" }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      local win, other = split_jump_fixture(exec, "東京")
+      buffer(exec, { "前東京後" }, 1)
+      local other_before = jump_screen_row(exec, other, 2)
+      local finish = start_jump(exec, channel, { input = "toukyou", multi_window = mode == "o" },
+        mode, mode == "o" and "d" or nil)
+      wait_label(exec, win, 1, "J")
+      eq(other_before, jump_screen_row(exec, other, 2), "other window is not decorated")
+      finish("J")
+      if mode == "o" then
+        local line = exec([[return vim.api.nvim_get_current_line()]])
+        assert(not line:find("前", 1, true) and vim.endswith(line, "京後"), "operator did not consume the motion")
+      else
+        eq({ win, { 1, 3 } }, jump_position(exec), "local candidate selected")
+      end
+    end)
+  end
+end
+
+function tests.jump_visual_mode_preserves_anchor_and_moves_endpoint()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "開始", "前東京後" }, 1)
+    local win = jump_position(exec)[1]
+    local finish = start_jump(exec, channel, { input = "toukyou" }, "x", "v")
+    wait_label(exec, win, 2, "J")
+    finish("J")
+    eq({ "v", 1, 1, { 2, 3 } }, exec([[
+      return { vim.fn.mode(), vim.fn.line("v"), vim.fn.col("v"), vim.api.nvim_win_get_cursor(0) }
+    ]]), "visual anchor and destination")
+  end)
+end
+
+function tests.jump_searches_only_visible_rows()
+  for _, case in ipairs({ { "toukyou", "東京" }, { "fb", "fb" } }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      local win = exec([[
+        local text = ...
+        local lines = {}
+        for i = 1, 30 do
+          lines[i] = ""
+        end
+        for _, row in ipairs({ 9, 10, 20, 21 }) do
+          lines[row] = text
+        end
+        vim.cmd("belowright new")
+        vim.cmd("wincmd k")
+        vim.cmd("resize 11")
+        vim.wo.scrolloff = 0
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+        vim.fn.winrestview({ lnum = 11, col = 0, topline = 10 })
+        vim.cmd.redraw()
+        return vim.api.nvim_get_current_win()
+      ]], case[2])
+      eq({ 10, 20 }, exec([[return { vim.fn.line("w0"), vim.fn.line("w$") }]]), "visible fixture range")
+      for _, rows in ipairs({ { 11, 10, 20 }, { 19, 20, 10 } }) do
+        exec([[vim.fn.winrestview({ lnum = ..., col = 0, topline = 10 }); vim.cmd.redraw()]], rows[1])
+        local finish = start_jump(exec, channel, { input = case[1], multi_window = false })
+        wait_label(exec, win, rows[2], "J")
+        wait_label(exec, win, rows[3], "F")
+        finish("F")
+        eq({ win, { rows[3], 0 } }, jump_position(exec), "screen edge remains selectable")
+      end
+    end)
+  end
+end
+
+function tests.jump_migemo_orders_other_windows_and_ignores_other_tabs()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win = exec([[
+      vim.cmd.tabnew()
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "東京" })
+      vim.cmd.tabnew()
+      local win = vim.api.nvim_get_current_win()
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "開始", "東京" })
+      vim.cmd("belowright new")
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "東京", "東京   東京" })
+      vim.cmd("belowright new")
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "東京" })
+      vim.api.nvim_set_current_win(win)
+      vim.cmd.redraw()
+      return win
+    ]])
+    local windows = exec([[return vim.api.nvim_tabpage_list_wins(0)]])
+    eq(win, windows[1], "fixture current window order")
+    local finish = start_jump(exec, channel, "GodaMigemoJump toukyou")
+    wait_label(exec, windows[1], 2, "J")
+    wait_label(exec, windows[2], 1, "F")
+    wait_label(exec, windows[2], 2, "K")
+    wait_label(exec, windows[2], 2, "D")
+    local row = jump_screen_row(exec, windows[2], 2)[1]
+    assert(row:find("K", 1, true) < row:find("D", 1, true), "matches in one row are ordered by column")
+    wait_label(exec, windows[3], 1, "L")
+    send_jump_keys(channel, "S")
+    wait_jump_display(function() return command_line_display(exec):find("toukyouS", 1, true) end,
+      "a match in another tab consumed a label")
+    eq({ win, { 1, 0 } }, jump_position(exec), "no move to another tab")
+    finish("<Esc>")
+  end)
+end
+
+function tests.jump_does_not_select_a_match_in_a_nonfocusable_window()
+  for _, case in ipairs({ { "toukyou", "東京" }, { "fb", "fb" } }) do
+    with_editor(function(exec, channel)
+      enable(exec)
+      buffer(exec, { "開始" }, 1)
+      local origin = jump_position(exec)
+      exec([[
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { ... })
+        vim.api.nvim_open_win(buf, false, {
+          relative = "editor", row = 2, col = 30, width = 20, height = 3, focusable = false,
+        })
+      ]], case[2])
+      local finish = start_jump(exec, channel, { input = case[1] })
+      wait_jump_display(function() return command_line_display(exec):find(case[1], 1, true) end,
+        "jump did not open")
+      send_jump_keys(channel, "J")
+      wait_jump_display(function() return command_line_display(exec):find(case[1] .. "J", 1, true) end,
+        "J should be unassigned when only the nonfocusable window matches")
+      eq(origin, jump_position(exec), "a match in a nonfocusable window was not selected")
+      finish("<Esc>")
+    end)
+  end
+end
+
+function tests.jump_does_not_draw_in_a_nonfocusable_window_sharing_the_buffer()
+  for _, case in ipairs({ { "toukyou", "東京" }, { "fb", "fb" } }) do
+    with_editor(function(exec, channel)
+      vim.rpcrequest(channel, "nvim_ui_attach", 80, 24, { rgb = true })
+      enable(exec)
+      buffer(exec, { "開始", case[2] }, 1)
+      local win = jump_position(exec)[1]
+      local floating = exec([[
+        local floating = vim.api.nvim_open_win(0, false, {
+          relative = "editor", row = 2, col = 30, width = 20, height = 3, focusable = false,
+        })
+        vim.cmd.redraw()
+        return floating
+      ]])
+      local before = jump_screen_row(exec, floating, 2)
+      assert(before[1]:find(case[2], 1, true), "floating fixture must display the shared match")
+      local finish = start_jump(exec, channel, { input = case[1] })
+      wait_label(exec, win, 2, "J")
+      eq(before, jump_screen_row(exec, floating, 2), "nonfocusable window got a label or highlight")
+      finish("<Esc>")
+      vim.rpcrequest(channel, "nvim_ui_detach")
+    end)
+  end
+end
+
+function tests.jump_appends_printable_keys_that_have_termcode_names()
+  with_editor(function(exec, channel)
+    enable(exec)
+    buffer(exec, { "開始", "前a <後" }, 1)
+    local origin = jump_position(exec)
+    local finish = start_jump(exec, channel, { input = "a" })
+    send_jump_keys(channel, "<Space><lt>")
+    wait_jump_display(function() return command_line_display(exec):find("a <", 1, true) end,
+      "printable space or less-than was not appended")
+    wait_label(exec, origin[1], 2, "J")
+    finish("J")
+    eq({ origin[1], { 2, 3 } }, jump_position(exec), "selected the match after appending both keys")
+  end)
+end
+
+function tests.jump_migemo_places_the_origin_after_other_windows()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local win, other = split_jump_fixture(exec, "東京")
+    buffer(exec, { "東京", "前東京後", "東京" }, 1)
+    local finish = start_jump(exec, channel, "GodaMigemoJump toukyou")
+    wait_label(exec, win, 2, "J")
+    wait_label(exec, win, 3, "F")
+    wait_label(exec, other, 2, "K")
+    wait_label(exec, win, 1, "D")
+    finish("D")
+    eq({ win, { 1, 0 } }, jump_position(exec), "origin can be selected, but only after the other candidates")
+  end)
+end
+
+function tests.jump_displays_the_full_default_label_sequence()
+  with_editor(function(exec, channel)
+    enable(exec)
+    local matches = "東京   東京   東京   東京   東京"
+    buffer(exec, { "開始", matches, matches, matches, matches, matches .. "   東京" }, 1)
+    local win = jump_position(exec)[1]
+    local finish = start_jump(exec, channel, "GodaMigemoJump toukyou")
+    wait_label(exec, win, 6, "Z")
+    local labels = {}
+    for row = 2, 6 do
+      labels[#labels + 1] = jump_screen_row(exec, win, row)[1]:gsub("[^A-Z]", "")
+    end
+    eq("JFKDLSAHGNUVRBYTMICEOXWPQZ", table.concat(labels), "default label order across all candidates")
+    finish("<Esc>")
+  end)
+end
+
+function tests.jump_does_not_install_default_mode_mappings_or_a_pounce_alias()
+  with_editor(function(exec)
+    exec([[
+      _G.test_mode_maps = function()
+        return vim.tbl_map(vim.api.nvim_get_keymap, { "n", "x", "o" })
+      end
+      _G.test_maps_before = test_mode_maps()
+    ]])
+    enable(exec)
+    assert(exec([[return vim.deep_equal(test_maps_before, test_mode_maps())]]),
+      "normal, Visual and operator-pending mappings changed")
+    eq("function", exec([[return type(require("goda_migemo").jump)]]), "public Lua jump")
+    eq({}, exec([[
+      local aliases = {}
+      for name in pairs(require("goda_migemo")) do
+        if name:lower():find("pounce", 1, true) then
+          table.insert(aliases, name)
+        end
+      end
+      return aliases
+    ]]), "no Lua pounce alias")
+  end)
 end
 
 local names = arg

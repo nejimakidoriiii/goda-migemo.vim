@@ -45,7 +45,7 @@ mkdir -p "$data_dir"
 go build -o "$data_dir/goda-migemo" ./cmd/goda-migemo
 ```
 
-別の場所にビルドした場合は、最初の変換前に `vim.g.goda_migemo_bin` にバイナリの絶対パスを指定してください。
+別の場所にビルドした場合は、最初の変換またはファジー照合のうち、先に行う操作より前に `vim.g.goda_migemo_bin` にバイナリの絶対パスを指定してください。
 
 ### 辞書の用意
 
@@ -58,7 +58,7 @@ data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/goda-migemo
 
 lazy.nvim の設定例では、この場所の辞書を使います。手動でインストールした場合や辞書を別の場所に置いた場合は、Neovim を起動する環境で `GODA_MIGEMO_DICT` にコンパクト辞書の絶対パスを設定してください。上のコマンドが生成した辞書を指定するには、同じターミナルで `export GODA_MIGEMO_DICT="$data_dir/migemo.compact"` を実行します。
 
-辞書を用意したら Neovim を起動し、`/toukyou` を Enter で確定して検索を試してください。Go プロセスは最初の変換で起動し、ローカル辞書を読みます。変換には [gomigemo](https://github.com/oguna/gomigemo) を使用し、検索時にビルドやダウンロードは行いません。
+辞書を用意したら Neovim を起動し、`/toukyou` を Enter で確定して検索を試してください。Go プロセスは最初の変換またはファジー照合で起動し、ローカル辞書を読みます。変換には [gomigemo](https://github.com/oguna/gomigemo) を使用し、検索時にビルドやダウンロードは行いません。
 
 ## 操作
 
@@ -73,6 +73,36 @@ vim.keymap.set("c", "<CR>", "<Plug>(goda-migemo-convert)<CR>")
 変換は規定のローマ字入力だけを対象とします。先頭のマジック指定と大小文字指定は各1個まで、順不同で受け付けます。正規表現との混在、検索オフセット、空欄などは、通知せずそのまま標準検索へ渡します。変換に成功すると、履歴と `@/` に変換後の式が残ります。
 
 起動・辞書読込・同期 RPC の障害を検出した場合は、入力を変更せず標準検索で確定し、障害を通知します。Neovim 0.12 では応答のない通常 RPC を goda.vim の設定だけで強制終了できるとは限りません。
+
+### ジャンプ
+
+- `:GodaMigemoJump [入力]` は空または指定した入力で開始します。
+- `:GodaMigemoJumpReg z` はレジスタ `z`、`:GodaMigemoJumpExpand <cword>` は式の展開結果で開始します。
+- `:GodaMigemoJumpRepeat` は直前の変換前の入力で候補を求め直します。
+
+表示中のラベルで候補を選び、Enter で最上位を選びます。Escape で取り消し、Backspace または `<C-h>` で末尾の1文字を削除し、`<C-u>` で入力を消去します。変換対象外の入力はファジー照合します。変換に失敗した場合は通知し、元の入力でファジー照合を続けます。ジャンプは検索履歴と `@/` を変更しません。
+
+既定のジャンプ用キーマップはありません。通常・ビジュアル・オペレータ待機モードで同じキーを使う例です。
+
+```lua
+vim.keymap.set({ "n", "x", "o" }, "s", "<Cmd>GodaMigemoJump<CR>")
+vim.keymap.set({ "n", "x", "o" }, "S", "<Cmd>GodaMigemoJumpRepeat<CR>")
+```
+
+Lua では `require("goda_migemo").jump({ input = "toukyou" })` のように呼び出します。
+`input` には `{ reg = "z" }` や `{ expand = "<cword>" }` も指定できます。
+繰り返しは `{ do_repeat = true }` です。設定の既定値は次のとおりです。
+
+```lua
+require("goda_migemo").jump({
+  accept_keys = "JFKDLSAHGNUVRBYTMICEOXWPQZ",
+  accept_best_key = "<Enter>",
+  multi_window = true,
+  debug = false,
+})
+```
+
+探索対象は現在タブのフォーカス可能な窓の可視行です。`multi_window = false` のときと、オペレータ待機中は現在窓だけを探索します。
 
 ## 検証
 

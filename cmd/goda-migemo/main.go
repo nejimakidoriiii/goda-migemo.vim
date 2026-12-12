@@ -20,6 +20,7 @@ func (converter) Name() string { return "goda_migemo" }
 
 func (c converter) Handlers() map[string]sdk.Handler {
 	return map[string]sdk.Handler{
+		"fuzzy": fuzzyRequest,
 		"query": func(_ context.Context, _ sdk.Host, args []any) (any, error) {
 			var word string
 			if err := sdk.DecodeArgs(args, &word); err != nil {

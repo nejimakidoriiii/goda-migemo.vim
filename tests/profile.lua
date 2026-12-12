@@ -13,7 +13,11 @@ end
 
 _G.test_requests = {}
 local request = vim.fn["goda#request"]
-vim.fn["goda#request"] = function(plugin, method, word)
+vim.fn["goda#request"] = function(plugin, method, ...)
+  if method ~= "query" then
+    return request(plugin, method, ...)
+  end
+  local word = ...
   table.insert(test_requests, { "request", vim.fn.getcmdline(), word })
   local argument = scenario == "rpc-error" and 42 or word
   local response = request(plugin, method, argument)
